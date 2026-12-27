@@ -29,6 +29,7 @@ from RLtrades import Trade, calculate_trade_value, is_trading_open
 league = None      # the game being played
 candidate = None   # a league that has been generated but whose team hasn't been chosen yet
 draft = None       # the draft in progress (or just finished). It isn't part of a save, so saving waits until it is over.
+draft_year = None  # the year that draft belongs to, so an old draft is dropped when the next season begins
 
 # A simulation stops on the day a CPU team sends you a trade offer, so you get a chance to answer it.
 STOP_ON_OFFERS = True
@@ -39,8 +40,11 @@ class ApiError(Exception):
 
 
 def _need_game():
+    global draft
     if league is None:
         raise ApiError("No game is loaded.")
+    if draft is not None and draft_year != league.calendar.get_draft_year():
+        draft = None    # last season's draft is over: the next one starts fresh
     return league
 
 
@@ -514,13 +518,14 @@ def draft_status():
 
 def draft_start():
     """Runs the lottery and the draft up to the user's first pick."""
-    global draft
+    global draft, draft_year
     game = _need_draft()
     if game.draft_done:
         raise ApiError("The draft is already finished.")
     if draft is not None:
         raise ApiError("The draft has already started.")
     draft = Draft(game)
+    draft_year = game.calendar.get_draft_year()
     draft.show_all = False
     draft.begin()
     _progress_draft()

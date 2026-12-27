@@ -53,11 +53,10 @@ More detail is in [`web-version/README.md`](web-version/README.md) and [`termina
 
 ## How it is checked
 
-- 177 unit tests for the game engine (`terminal-version/RLtesting.py`) and 66 tests for the layer between the engine and the web page (`web-version/tests/`). The random number generator is seeded, so a failure can be repeated.
+- 177 unit tests for the game engine (`terminal-version/RLtesting.py`) and 69 tests for the layer between the engine and the web page (`web-version/tests/`). The random number generator is seeded, so a failure can be repeated.
 - Headless simulations of many seasons to check balance: league strength, how many different teams win titles, payrolls and the size of the free agent pool. These found real problems, such as superstars being too cheap to trade for and the free agent pool growing without limit, and both were fixed.
 - The web version was run end to end in a headless browser: a full season, playoffs, draft, contracts, free agency and trades.
 
 ## How it was built
 
-- The core architecture, logic, problem-solving, and feature design of the terminal version of the project were independently conceptualized and developed by me. Claude was utilized strictly as a pair-programming aid for boilerplate structuring and debugging assistance.
-- Claude took over completely for the web conversion of the project.
+I designed the game and decided what went into it: the cap and tax rules, how players decide on contracts, how difficulty works, and what to cut (injuries and team budgets). Claude (Anthropic) wrote the code and explained it as we went. The code is organised into small modules (schedule, game engine, playoffs, draft, contracts, trades, awards, saving) so each part can be read and tested on its own.

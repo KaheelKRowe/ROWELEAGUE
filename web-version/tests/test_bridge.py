@@ -202,6 +202,67 @@ def to_draft(seed):
     assert call("state")["data"]["phase"] == "Draft"
 
 
+class SecondSeasonDraftTests(unittest.TestCase):
+    """The draft screens used to keep last season's finished draft, so the second draft showed the old results."""
+
+    def finish_draft_and_offseason(self):
+        d = call("draft_start")
+        self.assertTrue(d["ok"], d)
+        d = d["data"]
+        while not d["done"]:
+            d = call("draft_auto")["data"]
+        for row in call("contracts")["data"]["expired"]:
+            call("contract_release", row["id"])
+        self.assertTrue(call("open_free_agency")["ok"])
+        end = call("fa_advance", 0)
+        self.assertTrue(end["ok"], end)
+        self.assertEqual(call("state")["data"]["phase"], "Regular Season")
+
+    def test_the_second_draft_starts_fresh(self):
+        to_draft(10)
+        first_year = call("draft_status")["data"]["year"]
+        self.finish_draft_and_offseason()
+        season_to_playoffs_again()
+        self.assertTrue(call("sim_playoffs", "all")["ok"])
+        self.assertTrue(call("finish_playoffs")["ok"])
+        status = call("draft_status")["data"]
+        self.assertFalse(status["started"])                      # not last year's finished draft
+        self.assertEqual(status["year"], first_year + 1)
+        d = call("draft_start")["data"]
+        self.assertTrue(d["started"])
+        self.assertEqual(d["total_picks"], 48)
+        self.assertTrue(len(d["picks"]) <= d["current_pick"] - 1 if not d["done"] else len(d["picks"]) <= 48)
+        self.assertTrue(d["done"] or d["your_turn"])
+        self.assertIsNotNone(d["pick_label"] if not d["done"] else "finished")
+
+    def test_the_game_can_be_saved_in_the_season_after_a_draft(self):
+        to_draft(10)
+        self.finish_draft_and_offseason()
+        self.assertTrue(call("export_save")["ok"])
+
+    def test_a_second_draft_where_the_user_has_no_picks_still_finishes(self):
+        to_draft(10)
+        self.finish_draft_and_offseason()
+        season_to_playoffs_again()
+        call("sim_playoffs", "all")
+        call("finish_playoffs")
+        game = RLweb.league
+        game.ensure_draft_picks()
+        year = game.calendar.get_draft_year()
+        other = next(t for t in game.teams if t is not game.user_team)
+        for pick in game.draft_picks:
+            if pick.year == year and pick.owner is game.user_team:
+                pick.owner = other
+        d = call("draft_start")["data"]
+        self.assertTrue(d["done"])
+        self.assertTrue(40 <= len(d["picks"]) <= 48)         # a CPU team with a full roster passes, so it can be fewer than 48
+        self.assertTrue(call("export_save")["ok"])
+
+
+def season_to_playoffs_again():
+    assert call("sim", "season")["ok"]
+
+
 class PlayoffTests(unittest.TestCase):
     def setUp(self):
         season_to_playoffs(8)
