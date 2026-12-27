@@ -20,12 +20,13 @@ def call(name, *args):
     return result
 
 
-def start(seed=3, difficulty="Easy", pick=0):
+def start(seed=3, difficulty="Easy", pick=0, stops=False):
     random.seed(seed)
     league = call("new_league")["data"]
     team_id = league["pools"][difficulty][pick]
     result = call("choose_team", team_id, difficulty)
     assert result["ok"], result
+    RLweb.league.stop_on_offers = stops   # most tests want simulations to run straight through
     return result["data"]
 
 
@@ -156,8 +157,11 @@ class PlayingTests(unittest.TestCase):
     def test_the_quick_offseason_is_refused_during_the_regular_season(self):
         self.assertFalse(call("quick_offseason")["ok"])
 
-    def test_offers_do_not_stop_the_simulation_yet(self):
-        self.assertFalse(RLweb.league.stop_on_offers)
+    def test_new_games_stop_for_offers_by_default(self):
+        random.seed(3)
+        data = call("new_league")["data"]
+        call("choose_team", data["pools"]["Easy"][0], "Easy")
+        self.assertTrue(RLweb.league.stop_on_offers)
 
 
 def season_to_playoffs(seed):
@@ -388,6 +392,216 @@ class ContractAndFreeAgencyTests(unittest.TestCase):
         result = call("sign_free_agent", expensive.player_id)["data"]
         self.assertFalse(result["signed"])
         self.assertIn("cap", result["reason"].lower())
+
+
+class TradeTests(unittest.TestCase):
+    def setUp(self):
+        start(seed=12)
+        call("sim", "month")        # players need time before they can be traded
+        call("sim", "month")
+        self.other = next(t for t in call("teams")["data"] if not t["user"])["id"]
+
+    def assets(self):
+        return call("trade_assets", self.other)["data"]
+
+    def test_assets_list_both_sides_with_values_and_reasons(self):
+        data = self.assets()
+        self.assertEqual(len(data["you"]["players"]), 12)
+        self.assertTrue(data["you"]["picks"] and data["them"]["picks"])
+        self.assertIn(data["team"]["tier"], ("Rebuilding", "Retooling", "Playoff Team", "Contender", "Champion Favorite"))
+        self.assertTrue(all("value" in p and "tradeable" in p for p in data["them"]["players"]))
+        self.assertEqual(call("trade_assets", "nobody")["error"], "That team doesn't exist.")
+
+    def test_a_recently_signed_player_is_not_tradeable(self):
+        mine = RLweb.league.user_team.roster[0]
+        mine.acquired_date = RLweb.league.calendar.current_date
+        row = next(p for p in call("trade_assets", self.other)["data"]["you"]["players"] if p["id"] == mine.player_id)
+        self.assertFalse(row["tradeable"])
+        self.assertIn("Signed recently", row["reason"])
+        self.assertFalse(call("trade_preview", self.other, [mine.player_id], [], [], [])["ok"])
+
+    def test_preview_adds_up_both_sides(self):
+        data = self.assets()
+        mine = data["you"]["players"][0]
+        theirs = data["them"]["players"][0]
+        p = call("trade_preview", self.other, [mine["id"]], [], [theirs["id"]], [])["data"]
+        self.assertAlmostEqual(p["offered"], mine["value"], delta=0.2)
+        self.assertAlmostEqual(p["requested"], theirs["value"], delta=0.2)
+        self.assertEqual(p["your_roster_after"], 12)
+        self.assertEqual(p["salary_sent"], mine["salary"])
+        self.assertTrue(call("trade_preview", self.other, [], [], [], [])["data"]["empty"])
+
+    def test_a_lopsided_ask_is_refused_and_changes_nothing(self):
+        data = self.assets()
+        star = max((p for p in data["them"]["players"] if p["tradeable"]), key=lambda p: p["value"])
+        scrub = min((p for p in data["you"]["players"] if p["tradeable"]), key=lambda p: p["value"])
+        result = call("trade_submit", self.other, [scrub["id"]], [], [star["id"]], [])
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(result["data"]["accepted"])
+        self.assertIn(scrub["id"], [p.player_id for p in RLweb.league.user_team.roster])
+
+    def test_a_fair_trade_goes_through_and_is_logged(self):
+        # find a one-for-one the CPU accepts by trying every pair, best value gap first
+        data = self.assets()
+        done = None
+        for mine in sorted(data["you"]["players"], key=lambda p: -p["value"]):
+            for theirs in sorted(data["them"]["players"], key=lambda p: -p["value"]):
+                if not (mine["tradeable"] and theirs["tradeable"]) or mine["value"] < theirs["value"]:
+                    continue
+                r = call("trade_submit", self.other, [mine["id"]], [], [theirs["id"]], [])["data"]
+                if r["accepted"]:
+                    done = (mine, theirs)
+                    break
+            if done:
+                break
+        self.assertIsNotNone(done, "no acceptable one-for-one found")
+        mine, theirs = done
+        ids = [p.player_id for p in RLweb.league.user_team.roster]
+        self.assertIn(theirs["id"], ids)
+        self.assertNotIn(mine["id"], ids)
+        log = call("trade_log")["data"]
+        self.assertTrue(log and "send" in log[0]["text"])
+
+    def test_picks_can_be_offered_and_the_owner_changes(self):
+        data = self.assets()
+        want = max((p for p in data["them"]["players"] if p["tradeable"]), key=lambda p: p["value"])
+        picks = [p["key"] for p in data["you"]["picks"] if p["round"] == 1][:3]
+        accepted = None
+        for take in range(1, len(picks) + 1):
+            r = call("trade_submit", self.other, [], picks[:take], [want["id"]], [])
+            if r["ok"] and r["data"]["accepted"]:
+                accepted = picks[:take]
+                break
+        if accepted is None:
+            self.skipTest("this CPU team wouldn't sell that player for picks")
+        owned = [p["key"] for p in call("picks", self.other)["data"]["owned"]]
+        for key in accepted:
+            self.assertIn(key, owned)
+        self.assertTrue(call("picks")["data"]["traded_away"])
+
+    def test_bad_requests_are_refused(self):
+        self.assertFalse(call("trade_submit", self.other, [], [], [], [])["ok"])
+        self.assertFalse(call("trade_preview", self.other, ["nobody"], [], [], [])["ok"])
+        self.assertFalse(call("trade_preview", self.other, [], ["2099-1-T001"], [], [])["ok"])
+        me = RLweb.league.user_team.team_id
+        self.assertFalse(call("trade_assets", me)["ok"])
+
+    def test_trading_is_closed_during_the_playoffs(self):
+        call("sim", "season")
+        self.assertFalse(call("trade_assets", self.other)["ok"])
+        self.assertFalse(call("offers")["ok"])
+        self.assertFalse(call("state")["data"]["trading_open"])
+
+
+class OfferTests(unittest.TestCase):
+    def get_offer(self):
+        for seed in range(20, 40):
+            start(seed=seed, stops=True)
+            for _ in range(8):
+                s = call("sim", "month")["data"]
+                if s["offers"]:
+                    return s
+        self.fail("no CPU offer arrived in 20 leagues")
+
+    def test_a_simulation_stops_when_an_offer_arrives_and_the_offer_is_listed(self):
+        s = self.get_offer()
+        self.assertGreaterEqual(s["offers"], 1)
+        rows = call("offers")["data"]
+        self.assertEqual(len(rows), s["offers"])
+        row = rows[0]
+        self.assertTrue(row["they_send"]["players"] or row["they_send"]["picks"])
+        self.assertTrue(row["they_want"]["players"] or row["they_want"]["picks"])
+        self.assertIn("tier", row)
+
+    def test_declining_removes_the_offer(self):
+        s = self.get_offer()
+        r = call("offer_respond", 0, False)["data"]
+        self.assertFalse(r["completed"])
+        self.assertEqual(call("state")["data"]["offers"], s["offers"] - 1)
+        self.assertFalse(call("offer_respond", 99, False)["ok"])
+
+    def test_accepting_runs_the_trade(self):
+        self.get_offer()
+        offer = call("offers")["data"][0]
+        r = call("offer_respond", 0, True)["data"]
+        self.assertIn("message", r)
+        if r["completed"]:
+            ids = [p.player_id for p in RLweb.league.user_team.roster]
+            for p in offer["they_send"]["players"]:
+                self.assertIn(p["id"], ids)
+        self.assertNotIn(offer["team"], [o["team"] for o in call("offers")["data"] if o["date"] == offer["date"] and o["they_want"] == offer["they_want"]])
+
+
+class BracketDetailTests(unittest.TestCase):
+    def test_series_games_and_box_scores(self):
+        season_to_playoffs(14)
+        call("sim_playoffs", "round")
+        data = call("playoffs")["data"]
+        first = data["rounds"][0]["series"][0]
+        self.assertEqual((first["round"], first["index"]), (0, 0))
+        detail = call("series_games", 0, 0)["data"]
+        self.assertEqual(len(detail["games"]), first["wins1"] + first["wins2"])
+        box = call("series_box", 0, 0, 1)["data"]
+        for side in ("away", "home"):
+            self.assertEqual(box[side]["total"]["pts"], box[side]["score"])
+        self.assertFalse(call("series_box", 0, 0, 99)["ok"])
+        self.assertFalse(call("series_games", 9, 0)["ok"])
+
+
+class StatsAndHistoryTests(unittest.TestCase):
+    def test_leaders_team_stats_and_payroll_in_season(self):
+        start(seed=15)
+        call("sim", "month")
+        data = call("leaders")["data"]
+        self.assertEqual([c["label"] for c in data["categories"]], ["Points", "Rebounds", "Assists", "Steals", "Blocks"])
+        pts = data["categories"][0]["rows"]
+        self.assertEqual(len(pts), 10)
+        self.assertEqual([r["value"] for r in pts], sorted([r["value"] for r in pts], reverse=True))
+        stats = call("team_stats")["data"]
+        self.assertEqual(len(stats["rows"]), 12)
+        self.assertTrue(all("ppg" in r for r in stats["rows"] if r["games"]))
+        other = next(t for t in call("teams")["data"] if not t["user"])
+        self.assertEqual(call("team_stats", other["id"])["data"]["team"], other["name"])
+        pay = call("payroll")["data"]
+        self.assertEqual(len(pay["teams"]), 24)
+        self.assertEqual(sum(1 for t in pay["teams"] if t["user"]), 1)
+        self.assertEqual(pay["tax_line"], 165_000_000)
+        self.assertTrue(call("award_race")["data"]["races"])
+
+    def test_history_is_empty_before_a_season_ends(self):
+        start(seed=16)
+        h = call("history")["data"]
+        self.assertEqual(h["seasons"], [])
+        self.assertEqual(h["titles"], 0)
+        self.assertEqual(call("awards")["data"]["most"], [])
+        self.assertFalse(call("season_detail", 0)["ok"])
+
+    def test_a_finished_season_shows_up_everywhere(self):
+        start(seed=17)
+        call("sim", "season")
+        call("sim_playoffs", "all")
+        h = call("history")["data"]
+        self.assertEqual(len(h["seasons"]), 1)
+        row = h["seasons"][0]
+        self.assertTrue(row["champion"] and row["runner_up"] and row["mvp"])
+        self.assertIsNotNone(row["yours"])
+        detail = call("season_detail", 0)["data"]
+        self.assertEqual(len(detail["record"]["all_league"]), 3)
+        self.assertIn("MVP", detail["record"]["awards"])
+        self.assertEqual(set(detail["record"]["leaders"]), {"Points", "Rebounds", "Assists", "Steals", "Blocks"})
+        a = call("awards")["data"]
+        self.assertEqual(len(a["winners"]["MVP"]), 1)
+        self.assertTrue(a["most"] and a["most"][0]["total"] >= 1)
+        self.assertFalse(call("season_detail", 5)["ok"])
+
+    def test_history_survives_a_save_and_load(self):
+        start(seed=18)
+        call("sim", "season")
+        call("sim_playoffs", "all")
+        before = call("history")["data"]
+        saved = call("export_save")["data"]["data"]
+        call("import_save", saved)
+        self.assertEqual(call("history")["data"], before)
 
 
 class SaveTests(unittest.TestCase):

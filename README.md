@@ -7,7 +7,7 @@ This repository holds both versions of the project.
 | Version | Folder | Status |
 |---|---|---|
 | Terminal (Python) | [`terminal-version/`](terminal-version/) | Complete and playable |
-| Web | [`web-version/`](web-version/) | In progress: full season and offseason (playoffs, draft, contracts, free agency); trades next |
+| Web | [`web-version/`](web-version/) | Playable in the browser (no install, no server) |
 
 ## Try the terminal version
 
@@ -19,6 +19,16 @@ python RLmenu.py
 ```
 
 See [`terminal-version/README.md`](terminal-version/README.md) for how the game works, what is in it and how it is built.
+
+## Play the web version
+
+Serve the repository root and open the web version (the page has to be served over HTTP, not opened as a file):
+
+```
+python -m http.server 8000
+```
+
+Then open <http://localhost:8000/web-version/>. See [`web-version/README.md`](web-version/README.md) for how it works and how to host it free on GitHub Pages.
 
 ## About the project
 

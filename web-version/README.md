@@ -2,7 +2,7 @@
 
 The same game as the [terminal version](../terminal-version/), running in the browser with no server.
 
-**Status:** second slice done. You can play a full season and offseason on screens: start a game (Easy, Normal or Hard), simulate the regular season, play the playoffs, run the draft, re-sign or release your players, sign free agents and move into the next season. Trades and CPU offers are not built as screens yet. A "skip the offseason" button plays the offseason automatically if you want it.
+**Status:** complete. The whole game is playable on screens: new game, regular season, playoffs with a clickable bracket, draft, contracts, free agency, trades (with draft picks and CPU offers), stat leaders, team stats, award races, payroll and luxury tax, league history and awards. A simulation stops when a CPU team sends you an offer. Saves live in the browser and can be downloaded.
 
 ## How it works
 
@@ -39,16 +39,20 @@ cd web-version
 python -m unittest discover -s tests
 ```
 
-## Hosting
+## Hosting (GitHub Pages)
 
-Any static host works. For GitHub Pages: repository Settings, Pages, deploy from the `main` branch, root folder. The game is then at `https://<user>.github.io/roweleague/web-version/`.
+The site is static files, so any static host works. For GitHub Pages:
+
+1. Push the repository to GitHub.
+2. Repository Settings, Pages, Build and deployment: Source "Deploy from a branch", branch `main`, folder `/ (root)`.
+3. After a minute the game is at `https://<user>.github.io/<repository>/`. The root `index.html` forwards to `web-version/`.
+
+The worker loads the game files from `terminal-version/`, so deploy the whole repository, not just `web-version/`. Pyodide itself loads from the jsDelivr CDN and is cached by the browser after the first visit.
+
+After you change a Python or JavaScript file, bump `VERSION` in `js/engine.js` so returning visitors fetch the new game files instead of cached ones.
 
 ## Notes
 
 - A draft in progress can't be saved (the draft isn't part of a save file), so finish it in one sitting. Everything else can be saved at any time.
 - The page autosaves when a new season starts.
-
-## Next
-
-1. Trades, CPU offers and draft picks (and stopping simulations when an offer arrives).
-2. History and awards, polish, deployment.
+- Saves are kept in the browser's own storage. Clearing site data deletes them, so use Download to keep a copy.

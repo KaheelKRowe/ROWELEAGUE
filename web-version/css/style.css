@@ -41,6 +41,7 @@ select, input { background: var(--panel-2); border: 1px solid var(--line); borde
 
 .page { max-width: 1200px; margin: 0 auto; padding: 1rem; }
 .page.narrow { max-width: 860px; }
+.page.wide { max-width: 1700px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 1rem; margin-bottom: 1rem; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
 .cards .card { margin: 0; }
@@ -98,3 +99,52 @@ tr.total td { font-weight: 700; border-top: 2px solid var(--line); }
 .row-buttons.wrap { flex-wrap: wrap; margin-top: .5rem; }
 .narrow-dialog { width: min(520px, 100%); margin-top: 10vh; }
 details { margin-bottom: .8rem; }
+
+.table-wrap.wrap td { white-space: normal; }
+.subtabs { display: flex; gap: .4rem; margin-bottom: 1rem; flex-wrap: wrap; }
+.subtab { border-radius: 999px; }
+.subtab.active { background: var(--accent); border-color: var(--accent); color: #1b1100; font-weight: 600; }
+.sticky { position: sticky; top: 0; z-index: 5; box-shadow: 0 6px 12px rgba(0,0,0,.35); }
+
+/* playoff bracket: East on the left, West on the right, the Finals in the middle */
+.bracket-scroll { overflow-x: auto; padding-top: 2rem; }
+.bracket { display: flex; min-width: 1350px; min-height: 480px; }
+.bracket .side { display: flex; flex: 3; }
+.bracket .side.west { flex-direction: row-reverse; }
+.bracket .side.center { flex: 1.1; min-width: 210px; }
+.bracket .col { position: relative; display: flex; flex-direction: column; flex: 1; padding: 0 14px; }
+.col-title { position: absolute; top: -1.7rem; left: 0; right: 0; text-align: center; color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; }
+.pair, .single { flex: 1; display: flex; flex-direction: column; justify-content: space-around; position: relative; }
+.pair::after { content: ""; position: absolute; right: -14px; top: 25%; bottom: 25%; width: 14px; border: 2px solid var(--line); border-left: none; }
+.pair::before, .single::after { content: ""; position: absolute; right: -28px; top: 50%; width: 14px; height: 2px; background: var(--line); }
+.single::after { width: 28px; }
+.west .pair::after { right: auto; left: -14px; border: 2px solid var(--line); border-right: none; }
+.west .pair::before { right: auto; left: -28px; }
+.west .single::after { right: auto; left: -28px; }
+.center .single::after { display: none; }
+.center-slot { justify-content: center; gap: 1rem; }
+.bracket .series { display: block; width: 100%; text-align: left; padding: .4rem .6rem; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; font-size: .86rem; cursor: pointer; }
+.bracket .series:hover { border-color: var(--accent-2); }
+.bracket .series.yours { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.bracket .series.bye, .bracket .series.tbd { cursor: default; opacity: .75; background: transparent; border-style: dashed; }
+.bracket .series.tbd { padding: .9rem .6rem; text-align: center; }
+.series-team i { color: var(--muted); font-style: normal; font-size: .75rem; margin-right: .2rem; }
+.series-team.lost { color: var(--muted); }
+.champion { text-align: center; font-weight: 700; font-size: 1.1rem; color: var(--accent-2); border: 2px solid var(--accent); border-radius: 12px; padding: .8rem; }
+.champion span { display: block; font-size: .75rem; color: var(--muted); font-weight: 400; text-transform: uppercase; letter-spacing: .06em; }
+
+ul.plain { list-style: none; margin: 0 0 .6rem; padding: 0; }
+ul.plain li { padding: .2rem 0; border-bottom: 1px solid var(--line); }
+.howto { text-align: left; margin-top: 1rem; }
+.howto summary { cursor: pointer; font-weight: 600; }
+.howto ul { padding-left: 1.2rem; }
+.howto li { margin-bottom: .4rem; }
+@media (max-width: 640px) {
+  body { font-size: 14px; }
+  .topbar { gap: .4rem; padding: .6rem .8rem; }
+  .topbar .meta { flex-basis: 100%; order: 3; }
+  .page { padding: .6rem; }
+  .logo { font-size: 1.9rem; }
+  .sim-buttons button { flex: 1 1 100%; }
+  .overlay { padding: .4rem; }
+}

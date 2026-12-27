@@ -19,10 +19,16 @@ let view = "dashboard";          // dashboard | roster | standings | schedule | 
 let simLog = [];                 // what the engine reported after the last action
 let draft = null;                // the new-game setup: {data, level, step}
 let cache = {};                  // data for the current view
-let rosterTeam = null;           // team id shown on the roster screen (null = your team)
+let rosterTeam = null;
+let picksTeam = null;           // team id shown on the roster screen (null = your team)
 let sort = { key: "ovr", dir: -1 };
 let saves = [];
 let modal = "";
+let leagueTab = "leaders";      // leaders | teamstats | race | payroll | history | awards
+let statsTeam = null;
+let tradeTab = "propose";        // propose | offers | picks | log
+let trade = { teamId: "", assets: null, give: new Set(), get: new Set(), givePicks: new Set(), getPicks: new Set(), preview: null };
+let lastSeries = null;           // the series dialog the box score was opened from
 let draftFilter = { position: "", sign: true };
 let faFilter = { position: "", fits: false, text: "" };
 
@@ -30,7 +36,9 @@ let faFilter = { position: "", fits: false, text: "" };
 // Helpers
 // ---------------------------------------------------------------------------
 
-const esc = (value) => String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// Dollar amounts the engine writes out in full ("$94,841,579") are shown short ("$94.8M").
+const shortMoney = (text) => String(text).replace(/\$(\d{1,3}(?:,\d{3}){2,})/g, (_, n) => `$${(Number(n.replace(/,/g, "")) / 1_000_000).toFixed(1)}M`);
+const esc = (value) => shortMoney(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 function money(amount) {
   if (Math.abs(amount) >= 1_000_000) return `$${(amount / 1_000_000).toFixed(1)}M`;
@@ -38,7 +46,7 @@ function money(amount) {
 }
 
 function toast(text) {
-  toastBox.textContent = text;
+  toastBox.textContent = shortMoney(text);
   toastBox.hidden = false;
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => { toastBox.hidden = true; }, 5000);
@@ -83,7 +91,7 @@ function render(keepScroll = false) {
   window.scrollTo(0, keepScroll ? y : 0);
 }
 
-function table(columns, rows, { sortable = false, rowClass = () => "" } = {}) {
+function table(columns, rows, { sortable = false, rowClass = () => "", wrap = false } = {}) {
   const head = columns.map((c) => {
     const label = esc(c.label);
     const arrow = sortable && sort.key === c.key ? (sort.dir < 0 ? " ▾" : " ▴") : "";
@@ -92,7 +100,7 @@ function table(columns, rows, { sortable = false, rowClass = () => "" } = {}) {
       : `<th class="${c.num ? "num" : ""}">${label}</th>`;
   }).join("");
   const body = rows.map((row) => `<tr class="${rowClass(row)}">${columns.map((c) => `<td class="${c.num ? "num" : ""}">${c.html ? c.html(row) : esc(c.value(row))}</td>`).join("")}</tr>`).join("");
-  return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+  return `<div class="table-wrap ${wrap ? "wrap" : ""}"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -127,6 +135,17 @@ function renderStart() {
     <section class="card"><h2>Saved games</h2>${savesList()}
       <label class="file-button ghost">Import a save file<input type="file" accept=".rlsave,.gz,application/gzip,application/octet-stream" data-change="import-file" hidden></label>
     </section>
+    <details class="card howto"><summary>How to play</summary>
+      <p>You are the general manager of one team in a 24-team league. You don't play the games. You build the roster and the simulation does the rest.</p>
+      <ul>
+        <li><b>Regular season:</b> 60 games. Simulate a game, a week, a month, or to the trade deadline (mid-January). Trades close after the deadline.</li>
+        <li><b>Playoffs:</b> 7 teams per conference make it. The top seed gets a first-round bye. Click any series in the bracket to see its games.</li>
+        <li><b>Draft:</b> a lottery sets the top picks. Pick a prospect or auto-pick. Your drafted rookies need a roster spot.</li>
+        <li><b>Contracts:</b> players whose contracts run out need a decision. They may refuse an offer if they don't like your team's chances, their role or the money.</li>
+        <li><b>Free agency:</b> sign players before the season. You need 10 to 15 players. The CPU teams sign players every day, so good ones go quickly.</li>
+        <li><b>Money:</b> the soft cap is $140M. You can exceed it to re-sign your own players, but a payroll over $165M is taxed.</li>
+        <li><b>Trades:</b> propose deals with draft picks included. CPU teams also send you offers, and a simulation stops when one arrives.</li>
+      </ul></details>
     <p class="muted small">Saves are kept in this browser. Use Download to keep a copy or move a game to another device.</p>
   </div>`;
 }
@@ -162,7 +181,8 @@ const PHASE_TABS = { "Playoffs": "Playoffs", "Draft": "Draft and Contracts", "Fr
 function tabList() {
   const tabs = [["dashboard", "Dashboard"]];
   if (PHASE_TABS[game.phase]) tabs.push(["phase", PHASE_TABS[game.phase]]);
-  return tabs.concat([["roster", "Roster"], ["standings", "Standings"], ["schedule", "Schedule"], ["saves", "Saves"]]);
+  const offers = game.offers ? ` (${game.offers})` : "";
+  return tabs.concat([["roster", "Roster"], ["trades", `Trades${offers}`], ["standings", "Standings"], ["schedule", "Schedule"], ["league", "League"], ["saves", "Saves"]]);
 }
 
 function renderGame() {
@@ -173,7 +193,7 @@ function renderGame() {
       <button class="ghost" data-action="home">Menu</button>
     </header>
     <nav class="tabs" aria-label="Sections">${tabs}</nav>
-    <main class="page">${{ dashboard: renderDashboard, phase: renderPhase, roster: renderRoster, standings: renderStandings, schedule: renderSchedule, saves: renderSaves }[view]()}</main>`;
+    <main class="page ${view === "phase" && game.phase === "Playoffs" ? "wide" : ""}">${{ dashboard: renderDashboard, phase: renderPhase, roster: renderRoster, trades: renderTrades, league: renderLeague, standings: renderStandings, schedule: renderSchedule, saves: renderSaves }[view]()}</main>`;
 }
 
 function gameRows(list, empty) {
@@ -193,7 +213,8 @@ function offseasonText() {
 }
 
 function renderDashboard() {
-  const banners = game.banners.map((b) => `<div class="banner">${esc(b)}</div>`).join("");
+  const banners = game.banners.map((b) => `<div class="banner">${esc(b)}</div>`).join("")
+    + (game.offers ? `<div class="banner">You have ${game.offers} trade offer${game.offers === 1 ? "" : "s"} waiting. <button class="link" data-action="open-offers">View offers</button></div>` : "");
   const sim = cache.schedule || { played: [], upcoming: [] };
   const play = game.can_sim ? `<div class="sim-buttons">
         <button class="primary" data-action="sim" data-mode="game">Sim to your next game</button>
@@ -275,6 +296,7 @@ function renderSaves() {
 }
 
 function renderBox(box) {
+  const back = lastSeries ? `<button class="ghost" data-action="back-to-series">← Series</button>` : "";
   const side = (s) => `<h3>${esc(s.team)} · ${s.score}</h3>${table([
     { label: "Player", value: (p) => p.name }, { label: "Pos", value: (p) => p.pos },
     { label: "MIN", num: true, value: (p) => p.min }, { label: "PTS", num: true, value: (p) => p.pts }, { label: "REB", num: true, value: (p) => p.reb },
@@ -282,7 +304,7 @@ function renderBox(box) {
     { label: "TO", num: true, value: (p) => p.tov }, { label: "FG", num: true, value: (p) => p.fg }, { label: "3P", num: true, value: (p) => p.tp }, { label: "FT", num: true, value: (p) => p.ft },
   ], [...s.players, s.total], { rowClass: (p) => (p.name === "Team" ? "total" : "") })}`;
   return `<div class="overlay" data-action="close-modal"><div class="dialog" role="dialog" aria-modal="true" aria-label="Box score" data-stop>
-    <div class="dialog-head"><h2>${esc(box.date)} · Final ${esc(box.result)}</h2><button class="ghost" data-action="close-modal">Close</button></div>
+    <div class="dialog-head"><h2>${esc(box.date)} · Final ${esc(box.result)}</h2><div class="row-buttons">${back}<button class="ghost" data-action="close-modal">Close</button></div></div>
     ${side(box.away)}${side(box.home)}</div></div>`;
 }
 
@@ -310,16 +332,45 @@ function renderPlayoffs() {
        <button data-action="sim-playoffs" data-mode="round">Sim to the end of the round</button>
        <button data-action="sim-playoffs" data-mode="finals">Sim to the Finals</button>
        <button data-action="sim-playoffs" data-mode="all">Sim the whole playoffs</button>`;
-  const status = data.complete
-    ? `<p class="banner">${esc(data.champion)} are the champions.${data.user_champion ? " That's your team." : ""}</p>`
-    : `<p>${esc(data.current_round)}. ${data.in_playoffs ? `Your series: ${esc(data.your_series)}.` : "Your team isn't in the playoffs right now."}</p>`;
   const seeds = ["Eastern", "Western"].map((conf) => `<section><h3>${conf} seeds</h3>${table([
     { label: "#", num: true, value: (t) => t.seed }, { label: "Team", value: (t) => t.name },
     { label: "W", num: true, value: (t) => t.wins }, { label: "L", num: true, value: (t) => t.losses },
   ], data.seeds[conf], { rowClass: (t) => (t.user ? "you" : "") })}</section>`).join("");
-  const rounds = data.rounds.slice().reverse().map((r) => `<section class="card"><h2>${esc(r.name)}</h2><div class="series-grid">${r.series.map(seriesCard).join("")}</div></section>`).join("");
-  return `<section class="card"><h2>Playoffs</h2>${status}<div class="sim-buttons">${buttons}</div></section>${rounds}
-    <section class="card"><h2>Seeds</h2><div class="two-col">${seeds}</div></section>`;
+  const status = data.complete
+    ? `<p class="banner">${esc(data.champion)} are the champions.${data.user_champion ? " That's your team." : ""}</p>`
+    : `<p>${esc(data.current_round)}. ${data.in_playoffs ? `Your series: ${esc(data.your_series)}.` : "Your team isn't in the playoffs right now."}</p>`;
+  return `<section class="card"><h2>Playoffs</h2>${status}<div class="sim-buttons">${buttons}</div></section>
+    <section class="card"><h2>Bracket</h2><p class="muted small">Select a series to see its games and box scores.</p>${bracketHtml(data)}</section>
+    <details class="card"><summary>Seeds</summary><div class="two-col">${seeds}</div></details>`;
+}
+
+function bracketCard(s, label) {
+  if (!s) return `<div class="series tbd"><span class="muted">${esc(label || "To be decided")}</span></div>`;
+  const line = (t, wins) => `<div class="series-team ${t.user ? "you-text" : ""} ${s.winner === t.id ? "won" : s.winner ? "lost" : ""}"><span>${t.seed ? `<i>${t.seed}</i> ` : ""}${esc(t.name)}</span><b>${wins}</b></div>`;
+  return `<button class="series ${s.user ? "yours" : ""} ${s.winner ? "done" : ""}" data-action="series" data-round="${s.round}" data-index="${s.index}" aria-label="${esc(s.team1.name)} versus ${esc(s.team2.name)}. ${esc(s.status)}">${line(s.team1, s.wins1)}${line(s.team2, s.wins2)}</button>`;
+}
+
+function bracketSide(data, conf, west) {
+  const inRound = (r) => ((data.rounds[r] || { series: [] }).series).filter((x) => x.conference === conf);
+  const r1 = inRound(0), r2 = inRound(1), r3 = inRound(2);
+  const top = data.seeds[conf][0];
+  const bye = `<div class="series bye ${top.user ? "yours" : ""}"><div class="series-team ${top.user ? "you-text" : ""}"><span><i>1</i> ${esc(top.name)}</span><b>bye</b></div></div>`;
+  // first round series come in the order 2v7, 3v6, 4v5. The bracket reads top to bottom: bye (1 seed), 4v5, 2v7, 3v6.
+  const first = [bye, bracketCard(r1[2], "4 vs 5"), bracketCard(r1[0], "2 vs 7"), bracketCard(r1[1], "3 vs 6")];
+  const columns = [
+    `<div class="col"><div class="col-title">First Round</div><div class="pair">${first[0]}${first[1]}</div><div class="pair">${first[2]}${first[3]}</div></div>`,
+    `<div class="col"><div class="col-title">Conf. Semifinals</div><div class="pair">${bracketCard(r2[0])}${bracketCard(r2[1])}</div></div>`,
+    `<div class="col"><div class="col-title">${conf} Finals</div><div class="single">${bracketCard(r3[0])}</div></div>`,
+  ];
+  return `<div class="side ${west ? "west" : "east"}">${columns.join("")}</div>`;
+}
+
+function bracketHtml(data) {
+  const finals = (data.rounds[3] || { series: [] }).series[0];
+  const champ = data.champion ? `<div class="champion">${esc(data.champion)}<span>Champions</span></div>` : "";
+  return `<div class="bracket-scroll"><div class="bracket">${bracketSide(data, "Eastern", false)}
+    <div class="side center"><div class="col"><div class="col-title">Finals</div><div class="single center-slot">${champ}${bracketCard(finals, "East champion vs West champion")}</div></div></div>
+    ${bracketSide(data, "Western", true)}</div></div>`;
 }
 
 function rookieTable(list, buttonLabel) {
@@ -417,9 +468,212 @@ function renderFreeAgency() {
     ], shown, { sortable: true })}`;
 }
 
-function renderDialog(title, body) {
-  return `<div class="overlay" data-action="close-modal"><div class="dialog narrow-dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}" data-stop>
+function renderDialog(title, body, wide = false) {
+  return `<div class="overlay" data-action="close-modal"><div class="dialog ${wide ? "" : "narrow-dialog"}" role="dialog" aria-modal="true" aria-label="${esc(title)}" data-stop>
     <div class="dialog-head"><h2>${esc(title)}</h2><button class="ghost" data-action="close-modal">Close</button></div>${body}</div></div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Trades
+// ---------------------------------------------------------------------------
+
+function tradeNav() {
+  const items = [["propose", "Propose a trade"], ["offers", `Offers${game.offers ? ` (${game.offers})` : ""}`], ["picks", "Draft picks"], ["log", "Trade log"]];
+  return `<div class="subtabs">${items.map(([id, label]) => `<button class="subtab ${tradeTab === id ? "active" : ""}" data-action="trade-tab" data-tab="${id}">${label}</button>`).join("")}</div>`;
+}
+
+function renderTrades() {
+  if (!game.trading_open) {
+    return `<section class="card"><h2>Trades</h2><p>Trading is closed during the ${esc(game.phase)} phase. It reopens at the next draft.</p></section>`;
+  }
+  const body = { propose: renderPropose, offers: renderOffers, picks: renderPicks, log: renderLog }[tradeTab]();
+  return tradeNav() + body;
+}
+
+function assetTable(side, kind, data, selected) {
+  const rows = data.players;
+  const players = table([
+    { label: "", html: (p) => `<input type="checkbox" aria-label="Include ${esc(p.name)}" data-change="trade-toggle" data-side="${side}" data-kind="player" data-id="${p.id}" ${selected.has(p.id) ? "checked" : ""} ${p.tradeable ? "" : "disabled"}>` },
+    { label: "Player", html: (p) => `${esc(p.name)}${p.tradeable ? "" : ` <span class="tag" title="${esc(p.reason)}">${esc(p.reason)}</span>`}` },
+    { label: "Pos", value: (p) => p.position }, { label: "Age", num: true, value: (p) => p.age }, { label: "OVR", num: true, value: (p) => p.ovr },
+    { label: "Pot", value: (p) => p.potential }, { label: "Salary", num: true, value: (p) => money(p.salary) }, { label: "Yrs", num: true, value: (p) => p.years },
+    { label: "Value", num: true, value: (p) => p.value },
+  ], rows, { rowClass: (p) => (p.tradeable ? "" : "expired") });
+  const pickSet = side === "give" ? trade.givePicks : trade.getPicks;
+  const picks = data.picks.length ? `<h3>Draft picks</h3>${table([
+    { label: "", html: (p) => `<input type="checkbox" aria-label="Include ${esc(p.label)}" data-change="trade-toggle" data-side="${side}" data-kind="pick" data-id="${p.key}" ${pickSet.has(p.key) ? "checked" : ""}>` },
+    { label: "Pick", value: (p) => p.label }, { label: "Value", num: true, value: (p) => p.value },
+  ], data.picks)}` : "";
+  return players + picks;
+}
+
+function tradeSummary() {
+  const a = trade.assets, p = trade.preview;
+  const names = (ids, list) => list.filter((x) => ids.has(x.id)).map((x) => x.name);
+  const pickNames = (keys, list) => list.filter((x) => keys.has(x.key)).map((x) => x.label + " pick");
+  const send = [...names(trade.give, a.you.players), ...pickNames(trade.givePicks, a.you.picks)];
+  const get = [...names(trade.get, a.them.players), ...pickNames(trade.getPicks, a.them.picks)];
+  const roster = p ? `<p class="muted small">Your roster after: ${p.your_roster_after} · ${esc(a.team.name)} after: ${p.their_roster_after}. Your payroll after: ${money(p.your_payroll_after)} · theirs: ${money(p.their_payroll_after)}.</p>` : "";
+  return `<section class="card sticky"><h2>Your proposal</h2>
+    <div class="two-col"><div><b>You send</b><div>${send.length ? send.map(esc).join(", ") : "<span class=\"muted\">nothing</span>"}</div></div>
+      <div><b>You receive</b><div>${get.length ? get.map(esc).join(", ") : "<span class=\"muted\">nothing</span>"}</div></div></div>
+    ${p && !p.empty ? `<p>Value you offer: <b>${p.offered}</b> · Value you ask for: <b>${p.requested}</b></p>${roster}` : ""}
+    <div class="sim-buttons"><button class="primary" data-action="trade-submit" ${send.length + get.length ? "" : "disabled"}>Submit proposal</button><button class="ghost" data-action="trade-clear">Clear</button></div></section>`;
+}
+
+function renderPropose() {
+  const teams = (cache.teams || []).filter((t) => !t.user);
+  const options = [`<option value="">Choose a team</option>`].concat(teams.map((t) => `<option value="${t.id}" ${t.id === trade.teamId ? "selected" : ""}>${esc(t.name)} · ${esc(t.tier)} · ${t.wins}-${t.losses}</option>`)).join("");
+  const picker = `<div class="toolbar"><label>Trade with <select data-change="trade-team">${options}</select></label></div>`;
+  if (!trade.teamId || !trade.assets) return `${picker}<p class="muted">Choose a team to see both rosters and draft picks. Tick the players and picks you want to send and receive. Greyed players can't be traded yet.</p>`;
+  const a = trade.assets;
+  return `${picker}<p class="muted">${esc(a.team.name)}: ${esc(a.team.tier)}, ${a.team.wins}-${a.team.losses}. Payroll ${money(a.team.payroll)} · ${esc(a.team.cap_text)}. "Value" is what each side counts the asset as worth.</p>
+    ${tradeSummary()}
+    <div class="two-col"><section><h2>Your assets</h2>${assetTable("give", "you", a.you, trade.give)}</section>
+      <section><h2>${esc(a.team.name)}</h2>${assetTable("get", "them", a.them, trade.get)}</section></div>`;
+}
+
+function assetLine(side) {
+  const players = side.players.map((p) => `${esc(p.name)} (${esc(p.position)}, ${p.ovr} OVR, age ${p.age}, ${money(p.salary)} × ${p.years})`);
+  const picks = side.picks.map((p) => `${esc(p.label)} pick`);
+  return [...players, ...picks].join("<br>") || "<span class=\"muted\">nothing</span>";
+}
+
+function renderOffers() {
+  const list = cache.offers;
+  if (!list) return `<p class="muted">Loading...</p>`;
+  if (!list.length) return `<section class="card"><p>No trade offers right now. Offers expire if a player in them moves, and when the trade deadline arrives.</p></section>`;
+  return list.map((o) => `<section class="card"><h2>${esc(o.team)} <span class="muted small">${esc(o.tier)} · ${esc(o.date)}</span></h2>
+    <div class="two-col"><div><b>They send</b><div>${assetLine(o.they_send)}</div></div><div><b>They want</b><div>${assetLine(o.they_want)}</div></div></div>
+    <p class="muted small">Value they send: ${o.send_value} · Value they want: ${o.want_value}</p>
+    <div class="sim-buttons"><button class="primary" data-action="offer-accept" data-index="${o.index}">Accept</button><button data-action="offer-decline" data-index="${o.index}">Decline</button></div></section>`).join("");
+}
+
+function renderPicks() {
+  const d = cache.picks;
+  const teams = cache.teams || [];
+  const options = teams.map((t) => `<option value="${t.id}" ${(picksTeam || teams.find((x) => x.user)?.id) === t.id ? "selected" : ""}>${esc(t.name)}${t.user ? " (you)" : ""}</option>`).join("");
+  if (!d) return `<p class="muted">Loading...</p>`;
+  return `<div class="toolbar"><label>Team <select data-change="picks-team">${options}</select></label></div>
+    <section class="card"><h2>${esc(d.team)} draft picks</h2>${d.owned.length ? table([
+      { label: "Pick", value: (p) => p.label }, { label: "Value", num: true, value: (p) => p.value }], d.owned) : `<p class="muted">None.</p>`}
+      ${d.traded_away.length ? `<h3>Traded away</h3>${table([{ label: "Pick", value: (p) => p.label }, { label: "Now owned by", value: (p) => p.owner }], d.traded_away)}` : ""}</section>`;
+}
+
+function renderLog() {
+  const list = cache.log;
+  if (!list) return `<p class="muted">Loading...</p>`;
+  if (!list.length) return `<section class="card"><p class="muted">No trades yet.</p></section>`;
+  return `<section class="card"><h2>Trade log</h2>${table([{ label: "Date", value: (t) => t.date }, { label: "Trade", value: (t) => t.text }], list, { wrap: true })}</section>`;
+}
+
+async function reloadPreview() {
+  if (!trade.teamId) return;
+  const result = await run("trade_preview", trade.teamId, [...trade.give], [...trade.givePicks], [...trade.get], [...trade.getPicks]);
+  trade.preview = result ? result.data : null;
+}
+
+async function loadTradeAssets() {
+  trade.assets = null;
+  if (!trade.teamId) return;
+  const result = await run("trade_assets", trade.teamId);
+  if (result) trade.assets = result.data;
+}
+
+// ---------------------------------------------------------------------------
+// League: stats, history, awards, payroll
+// ---------------------------------------------------------------------------
+
+const LEAGUE_TABS = [["leaders", "Stat leaders"], ["teamstats", "Team stats"], ["race", "Award race"], ["payroll", "Payroll"], ["history", "History"], ["awards", "Awards"]];
+
+function renderLeague() {
+  const nav = `<div class="subtabs">${LEAGUE_TABS.map(([id, label]) => `<button class="subtab ${leagueTab === id ? "active" : ""}" data-action="league-tab" data-tab="${id}">${label}</button>`).join("")}</div>`;
+  const d = cache.league;
+  if (!d) return nav + `<p class="muted">Loading...</p>`;
+  return nav + { leaders: leagueLeaders, teamstats: leagueTeamStats, race: leagueRace, payroll: leaguePayroll, history: leagueHistory, awards: leagueAwards }[leagueTab](d);
+}
+
+function leagueLeaders(d) {
+  const cards = d.categories.map((c) => `<section class="card"><h2>${esc(c.label)} per game</h2>${c.rows.length ? table([
+    { label: "#", num: true, value: (r) => r.rank }, { label: "Player", value: (r) => r.name }, { label: "Team", value: (r) => r.team },
+    { label: c.field.toUpperCase(), num: true, value: (r) => r.value.toFixed(1) }, { label: "GP", num: true, value: (r) => r.games },
+  ], c.rows, { rowClass: (r) => (r.user ? "you" : "") }) : `<p class="muted">No games have been played yet.</p>`}</section>`).join("");
+  return `<p class="muted">A player needs a third of the games played so far to qualify.</p><div class="two-col">${cards}</div>`;
+}
+
+function leagueTeamStats(d) {
+  const teams = cache.teams || [];
+  const options = teams.map((t) => `<option value="${t.id}" ${(statsTeam || (teams.find((x) => x.user) || {}).id) === t.id ? "selected" : ""}>${esc(t.name)}${t.user ? " (you)" : ""}</option>`).join("");
+  const f = (v, digits = 1) => (v === undefined ? "-" : v.toFixed(digits));
+  return `<div class="toolbar"><label>Team <select data-change="stats-team">${options}</select></label></div>
+    <section class="card"><h2>${esc(d.team)}: season stats per game</h2>${table([
+      { label: "Player", value: (r) => r.name }, { label: "Pos", value: (r) => r.position }, { label: "GP", num: true, value: (r) => r.games },
+      { label: "MPG", num: true, value: (r) => f(r.mpg) }, { label: "PPG", num: true, value: (r) => f(r.ppg) }, { label: "RPG", num: true, value: (r) => f(r.rpg) },
+      { label: "APG", num: true, value: (r) => f(r.apg) }, { label: "SPG", num: true, value: (r) => f(r.spg) }, { label: "BPG", num: true, value: (r) => f(r.bpg) },
+      { label: "TOV", num: true, value: (r) => f(r.tov) }, { label: "FG%", num: true, value: (r) => f(r.fg) }, { label: "3P%", num: true, value: (r) => f(r.tp) }, { label: "FT%", num: true, value: (r) => f(r.ft) },
+    ], d.rows)}</section>`;
+}
+
+function leagueRace(d) {
+  if (!d.races.length) return `<section class="card"><p class="muted">Not enough games have been played yet.</p></section>`;
+  return `<div class="two-col">${d.races.map((r) => `<section class="card"><h2>${esc(r.award)} race</h2>${table([
+    { label: "#", num: true, value: (x) => x.rank }, { label: "Player", value: (x) => x.name }, { label: "Team", value: (x) => x.team }, { label: "Season", value: (x) => x.line },
+  ], r.rows, { rowClass: (x) => (x.user ? "you" : "") })}</section>`).join("")}</div>`;
+}
+
+function leaguePayroll(d) {
+  const history = d.history.length ? `<section class="card"><h2>Luxury tax history (most recent 15)</h2>${table([
+    { label: "Season", value: (x) => x.season }, { label: "Team", value: (x) => x.team }, { label: "Payroll", num: true, value: (x) => money(x.payroll) }, { label: "Tax", num: true, value: (x) => money(x.tax) },
+  ], d.history)}</section>` : "";
+  return `<p class="muted">Salary cap ${money(d.cap)} · Luxury tax line ${money(d.tax_line)} · Tax rate $${d.tax_rate.toFixed(2)} per $1 over the line.</p>
+    <section class="card"><h2>Payrolls</h2>${table([
+      { label: "Team", value: (t) => t.team }, { label: "Payroll", num: true, value: (t) => money(t.payroll) }, { label: "Dead cap", num: true, value: (t) => money(t.dead_cap) },
+      { label: "Total", num: true, value: (t) => money(t.total) }, { label: "Status", value: (t) => t.status },
+      { label: "Tax paid", num: true, value: (t) => (t.tax_paid ? money(t.tax_paid) : "-") },
+    ], d.teams, { rowClass: (t) => (t.user ? "you" : "") })}</section>${history}`;
+}
+
+function leagueHistory(d) {
+  if (!d.seasons.length) return `<section class="card"><p class="muted">No seasons have been completed yet. History fills in as playoffs end.</p></section>`;
+  return `<p>${esc(d.team)} championships: <b>${d.titles}</b>. Select a season for its awards, All-League teams and stat leaders.</p>
+    <section class="card"><h2>Seasons</h2>${table([
+      { label: "Season", html: (r) => `<button class="link" data-action="season" data-index="${r.index}">${esc(r.season)}</button>` },
+      { label: "Champion", value: (r) => r.champion }, { label: "Runner-up", value: (r) => `${r.runner_up} (${r.finals})` },
+      { label: "Best record", value: (r) => `${r.best_record[0]} (${r.best_record[1]})` }, { label: "MVP", value: (r) => r.mvp || "-" }, { label: "Finals MVP", value: (r) => r.finals_mvp || "-" },
+      { label: "Your team", value: (r) => (r.yours ? `${r.yours.record}, ${r.yours.result}` : "-") },
+    ], d.seasons.slice().reverse())}</section>`;
+}
+
+function awardLine(e) {
+  return `${esc(e.name)} <span class="muted">(${esc(e.team)}, ${esc(e.pos)}, OVR ${e.ovr}) · ${esc(e.line)}</span>`;
+}
+
+function leagueAwards(d) {
+  const any = Object.values(d.winners).some((list) => list.length);
+  if (!any) return `<section class="card"><p class="muted">No awards have been given yet. They are handed out when the playoffs end.</p></section>`;
+  const cards = d.names.map((name) => `<section class="card"><h2>${esc(name)}</h2>${d.winners[name].length ? table([
+    { label: "Season", value: (w) => w.season }, { label: "Winner", html: (w) => awardLine(w) },
+  ], d.winners[name].slice().reverse(), { wrap: true }) : `<p class="muted">None yet.</p>`}</section>`).join("");
+  const most = `<section class="card"><h2>Most awards (all-time)</h2>${table([
+    { label: "#", num: true, value: (m) => m.rank }, { label: "Player", value: (m) => m.name }, { label: "Awards", num: true, value: (m) => m.total }, { label: "Detail", value: (m) => m.detail },
+  ], d.most.map((m, i) => ({ ...m, rank: i + 1 })), { wrap: true })}</section>`;
+  return `${most}<div class="two-col">${cards}</div>`;
+}
+
+function renderSeasonDetail(d) {
+  const r = d.record;
+  const awardsHtml = d.award_names.filter((n) => r.awards[n]).map((n) => `<li><b>${esc(n)}:</b> ${awardLine(r.awards[n])}</li>`).join("");
+  const teams = r.all_league.map((list, i) => `<h3>${esc(d.all_league_names[i])}</h3><ul class="plain">${list.map((e) => `<li>${awardLine(e)}</li>`).join("")}</ul>`).join("");
+  const leaders = Object.entries(r.leaders).map(([label, e]) => `<li><b>${esc(label)}:</b> ${esc(e.name)} <span class="muted">(${esc(e.team)})</span> ${e.value}</li>`).join("");
+  return renderDialog(`${r.season} season`, `<p><b>${esc(r.champion)}</b> beat ${esc(r.runner_up)} ${esc(r.finals)}. Best record: ${esc(r.best_record[0])} (${esc(r.best_record[1])}).</p>
+    <h3>Awards</h3><ul class="plain">${awardsHtml}</ul>${teams}<h3>Stat leaders (per game)</h3><ul class="plain">${leaders}</ul>`, true);
+}
+
+async function loadLeague() {
+  const call = { leaders: ["leaders"], teamstats: ["team_stats", statsTeam], race: ["award_race"], payroll: ["payroll"], history: ["history"], awards: ["awards"] }[leagueTab];
+  const [result, teams] = await Promise.all([run(...call), leagueTab === "teamstats" ? run("teams") : Promise.resolve(null)]);
+  if (result) cache.league = result.data;
+  if (teams) cache.teams = teams.data;
 }
 
 // ---------------------------------------------------------------------------
@@ -437,12 +691,45 @@ async function loadView() {
   } else if (view === "standings") {
     const result = await run("standings");
     if (result) cache.standings = result.data;
+  } else if (view === "trades") {
+    await loadTrades();
+  } else if (view === "league") {
+    await loadLeague();
   } else if (view === "phase") {
     await loadPhase();
   } else if (view === "saves") {
     saves = await store.list();
   }
   render(true);
+}
+
+async function loadTrades() {
+  if (!game.trading_open) return;
+  const teams = await run("teams");
+  if (teams) cache.teams = teams.data;
+  if (tradeTab === "propose") {
+    if (trade.teamId && !trade.assets) { await loadTradeAssets(); await reloadPreview(); }
+  } else if (tradeTab === "offers") {
+    const result = await run("offers");
+    if (result) cache.offers = result.data;
+  } else if (tradeTab === "picks") {
+    const result = await run("picks", picksTeam);
+    if (result) cache.picks = result.data;
+  } else if (tradeTab === "log") {
+    const result = await run("trade_log");
+    if (result) cache.log = result.data;
+  }
+}
+
+function resetTrade(keepTeam = false) {
+  trade = { teamId: keepTeam ? trade.teamId : "", assets: null, give: new Set(), get: new Set(), givePicks: new Set(), getPicks: new Set(), preview: null };
+}
+
+async function afterTrade() {
+  // rosters changed: reload everything that shows them
+  cache = {};
+  await refreshGame();
+  await loadView();
 }
 
 async function loadPhase() {
@@ -461,10 +748,14 @@ async function loadPhase() {
 /** Takes a new game state from the engine, refreshes the screen, and autosaves when a new season has begun. */
 async function applyState(state, log = []) {
   const season = game.season;
+  const phase = game.phase;
   game = state;
   simLog = log;
   cache = {};
+  resetTrade();
+  if (game.phase === "Playoffs" && phase !== "Playoffs") view = "phase";   // the bracket opens when the playoffs begin
   if (view === "phase" && !PHASE_TABS[game.phase]) view = "dashboard";
+  if (view === "trades" && !game.trading_open) view = "dashboard";
   render();
   await loadView();
   if (game.season !== season) await autosave();
@@ -648,13 +939,62 @@ const actions = {
     if (result.data.notice) toast(result.data.notice);
     await applyState(result.data, result.log);
   },
+  async "league-tab"(el) { leagueTab = el.dataset.tab; cache.league = null; render(true); await loadView(); },
+  async season(el) {
+    const result = await run("season_detail", Number(el.dataset.index));
+    if (result) { modal = renderSeasonDetail(result.data); render(true); }
+  },
+  async series(el) {
+    const round = Number(el.dataset.round), index = Number(el.dataset.index);
+    const result = await run("series_games", round, index);
+    if (!result) return;
+    const d = result.data;
+    lastSeries = { round, index, html: "" };
+    const games = d.games.length ? table([
+      { label: "Game", num: true, value: (g) => g.n }, { label: "Away", value: (g) => g.away }, { label: "Home", value: (g) => g.home },
+      { label: "Result", html: (g) => `<button class="link" data-action="series-box" data-round="${round}" data-index="${index}" data-game="${g.n}">${esc(g.winner)} win ${esc(g.score)}</button>` },
+    ], d.games) : `<p class="muted">No games played yet.</p>`;
+    lastSeries.html = renderDialog(`${d.team1} vs ${d.team2}`, `<p class="muted">${esc(d.round)} · ${esc(d.status)}</p>${games}`);
+    modal = lastSeries.html;
+    render(true);
+  },
+  async "series-box"(el) {
+    const result = await run("series_box", Number(el.dataset.round), Number(el.dataset.index), Number(el.dataset.game));
+    if (result) { modal = renderBox(result.data); render(true); }
+  },
+  "back-to-series"() { modal = lastSeries ? lastSeries.html : ""; render(true); },
+  "open-offers"() { tradeTab = "offers"; return actions.view({ dataset: { view: "trades" } }); },
+  async "trade-tab"(el) { tradeTab = el.dataset.tab; cache.offers = cache.log = cache.picks = null; render(true); await loadView(); },
+  "trade-clear"() { resetTrade(true); reloadPreview().then(() => render(true)); },
+  async "trade-submit"() {
+    const result = await working("Waiting for an answer...", () => run("trade_submit", trade.teamId, [...trade.give], [...trade.givePicks], [...trade.get], [...trade.getPicks]));
+    if (!result) return;
+    const r = result.data;
+    modal = renderDialog(r.accepted ? "Trade completed" : "Trade refused", `<p>${esc(r.message)}</p>`);
+    if (r.accepted) { resetTrade(true); await afterTrade(); } else render(true);
+  },
+  async "offer-accept"(el) {
+    const result = await run("offer_respond", Number(el.dataset.index), true);
+    if (!result) return;
+    modal = renderDialog(result.data.completed ? "Trade completed" : "Trade not completed", `<p>${esc(result.data.message)}</p>`);
+    await afterTrade();
+  },
+  async "offer-decline"(el) {
+    const result = await run("offer_respond", Number(el.dataset.index), false);
+    if (!result) return;
+    cache.offers = null;
+    await refreshGame();
+    await loadView();
+  },
   async box(el) {
+    lastSeries = null;
     const result = await run("box_score", Number(el.dataset.index));
     if (result) { modal = renderBox(result.data); render(true); }
   },
   "close-modal"(el, event) {
     if (event && event.target.closest("[data-stop]") && !event.target.closest("[data-action='close-modal']")) return;
     modal = "";
+    lastSeries = null;
     render(true);
   },
   async "load-slot"(el) {
@@ -676,6 +1016,20 @@ const actions = {
 };
 
 const changes = {
+  async "stats-team"(el) { statsTeam = el.value; cache.league = null; await loadView(); },
+  async "trade-team"(el) {
+    resetTrade();
+    trade.teamId = el.value;
+    await working("Loading rosters...", async () => { await loadTradeAssets(); await reloadPreview(); });
+  },
+  async "trade-toggle"(el) {
+    const sets = { give: [trade.give, trade.givePicks], get: [trade.get, trade.getPicks] }[el.dataset.side];
+    const set = sets[el.dataset.kind === "pick" ? 1 : 0];
+    el.checked ? set.add(el.dataset.id) : set.delete(el.dataset.id);
+    await reloadPreview();
+    render(true);
+  },
+  async "picks-team"(el) { picksTeam = el.value; cache.picks = null; await loadView(); },
   "draft-position"(el) { draftFilter.position = el.value; render(true); },
   "draft-sign"(el) { draftFilter.sign = el.checked; },
   "fa-position"(el) { faFilter.position = el.value; render(true); },
@@ -742,7 +1096,7 @@ app.addEventListener("submit", async (event) => {
   if (!busy) await submits[form.dataset.submit]?.(form);
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && modal) { modal = ""; render(true); }
+  if (event.key === "Escape" && modal) { modal = ""; lastSeries = null; render(true); }
 });
 
 // ---------------------------------------------------------------------------

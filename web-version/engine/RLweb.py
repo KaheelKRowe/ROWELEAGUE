@@ -15,20 +15,23 @@ import io
 import json
 import traceback
 
+import RLawards
+import RLpicks
 import RLsave
 import RLui
 from RLcontracts import ContractsPending, evaluate_offer, min_acceptable_salary, motivation_text
 from RLdifficulty import DIFFICULTIES
 from RLdraft import Draft
 from RLleague import League
-from RLteam import MAX_ROSTER, MIN_ROSTER, RosterTooSmall
+from RLteam import MAX_ROSTER, MIN_ROSTER, SALARY_CAP, TAX_LINE, TAX_RATE, RosterTooSmall
+from RLtrades import Trade, calculate_trade_value, is_trading_open
 
 league = None      # the game being played
 candidate = None   # a league that has been generated but whose team hasn't been chosen yet
 draft = None       # the draft in progress (or just finished). It isn't part of a save, so saving waits until it is over.
 
-# Slice 1 has no offers screen yet, so a CPU trade offer shouldn't stop a simulation. The trades update turns this on.
-STOP_ON_OFFERS = False
+# A simulation stops on the day a CPU team sends you a trade offer, so you get a chance to answer it.
+STOP_ON_OFFERS = True
 
 
 class ApiError(Exception):
@@ -99,6 +102,7 @@ def state():
     if cal.phase in ("Draft", "Free Agency") and team.roster_count() < MIN_ROSTER:
         banners.append(f"Roster: {team.roster_count()} players. You need at least {MIN_ROSTER} before the season starts.")
     games = game.get_team_schedule(team)
+    game.expire_offers()
     return {
         "team": {"id": team.team_id, "name": team.team_name, "conference": team.conference, "division": team.division,
                  "wins": team.wins, "losses": team.losses, "ovr": round(team.get_average_overall(), 1)},
@@ -120,7 +124,8 @@ def state():
         "min_roster": MIN_ROSTER,
         "max_roster": MAX_ROSTER,
         "banners": banners,
-        "offers": len(game.pending_offers),
+        "offers": len(game.pending_offers) if is_trading_open(game) else 0,
+        "trading_open": is_trading_open(game),
         "draft_done": game.draft_done,
         "expired": len(game.expired_players(team)),
         "champions": list(game.champions),
@@ -131,7 +136,7 @@ def teams():
     """Every team, for the team picker on the roster screen."""
     game = _need_game()
     return [{"id": t.team_id, "name": t.team_name, "wins": t.wins, "losses": t.losses, "ovr": round(t.get_average_overall(), 1),
-             "user": t is game.user_team} for t in sorted(game.teams, key=lambda t: t.team_name)]
+             "user": t is game.user_team, "tier": None if t is game.user_team else t.tier} for t in sorted(game.teams, key=lambda t: t.team_name)]
 
 
 def roster(team_id=None):
@@ -208,16 +213,18 @@ def _box_team(box, team, score):
     return {"team": team.team_name, "score": score, "players": rows, "total": total_row}
 
 
+def _box_data(box, date_text):
+    return {"date": date_text, "result": box.score_text(), "away": _box_team(box, box.away, box.away_score),
+            "home": _box_team(box, box.home, box.home_score)}
+
+
 def box_score(index):
     """The box score of one of the user's played games (an index from schedule())."""
     game = _need_game()
     games = game.get_team_schedule(game.user_team)
     if not 0 <= index < len(games) or games[index].box is None:
         raise ApiError("That game hasn't been played.")
-    g = games[index]
-    box = g.box
-    return {"date": g.date.strftime("%B %d"), "result": box.score_text(), "away": _box_team(box, box.away, box.away_score),
-            "home": _box_team(box, box.home, box.home_score)}
+    return _box_data(games[index].box, games[index].date.strftime("%B %d"))
 
 
 # ---------------------------------------------------------------------------
@@ -283,13 +290,13 @@ def quick_offseason():
 # Playoffs
 # ---------------------------------------------------------------------------
 
-def _series_data(series, playoffs):
+def _series_data(series, playoffs, round_index=0, series_index=0):
     def side(team):
         return {"id": team.team_id, "name": team.team_name, "seed": playoffs.seed_of(team) if series.conference else None,
                 "user": team is league.user_team}
     return {"team1": side(series.team1), "team2": side(series.team2), "wins1": series.wins1, "wins2": series.wins2,
             "winner": series.winner.team_id if series.winner else None, "status": series.score_text() if (series.wins1 or series.wins2) else "not started",
-            "user": series.involves(league.user_team)}
+            "user": series.involves(league.user_team), "round": round_index, "index": series_index, "games": len(series.boxes), "conference": series.conference}
 
 
 def playoffs():
@@ -306,7 +313,7 @@ def playoffs():
     mine = bracket.series_for(game.user_team)
     return {
         "seeds": seeds,
-        "rounds": [{"name": r[0].round_name, "series": [_series_data(x, bracket) for x in r]} for r in bracket.rounds],
+        "rounds": [{"name": r[0].round_name, "series": [_series_data(x, bracket, ri, si) for si, x in enumerate(r)]} for ri, r in enumerate(bracket.rounds)],
         "current_round": bracket.current_round_name if bracket.rounds else None,
         "complete": bracket.is_complete,
         "champion": bracket.champion.team_name if bracket.champion else None,
@@ -315,6 +322,30 @@ def playoffs():
         "in_playoffs": mine is not None,
         "phase": game.calendar.phase,
     }
+
+
+def _series(round_index, series_index):
+    game = _need_game()
+    try:
+        return game.playoffs.rounds[round_index][series_index]
+    except (AttributeError, IndexError, TypeError):
+        raise ApiError("That series doesn't exist.")
+
+
+def series_games(round_index, series_index):
+    """Game by game results of one series."""
+    series = _series(round_index, series_index)
+    return {"round": series.round_name, "team1": series.team1.team_name, "team2": series.team2.team_name, "status": series.score_text(),
+            "games": [{"n": n, "home": b.home.team_name, "away": b.away.team_name, "score": b.score_text(), "winner": b.winner.team_name}
+                      for n, b in enumerate(series.boxes, start=1)]}
+
+
+def series_box(round_index, series_index, game_number):
+    """The box score of one playoff game."""
+    series = _series(round_index, series_index)
+    if not 1 <= game_number <= len(series.boxes):
+        raise ApiError("That game hasn't been played.")
+    return _box_data(series.boxes[game_number - 1], f"{series.round_name}, game {game_number}")
 
 
 def sim_playoffs(mode):
@@ -541,7 +572,7 @@ def open_free_agency():
         raise ApiError("Hold the draft first.")
     try:
         while game.calendar.phase == "Draft":
-            game.advance_day(False)
+            game.advance_day()
     except ContractsPending as problem:
         raise ApiError(str(problem))
     return state()
@@ -612,16 +643,275 @@ def fa_advance(days):
         game.cpu_free_agency_day()
         previous_label = game.calendar.get_season_label()
         try:
-            game.advance_day(False)
+            game.advance_day()
         except RosterTooSmall as problem:
             notice = f"{problem} Sign free agents first."
             break
         steps += 1
+        if game.offer_arrived is not None and game.stop_on_offers and game.calendar.phase == "Free Agency":
+            notice = f"New trade offer from the {game.offer_arrived.team_a.team_name}! Free agency stopped on {game.calendar.current_date.strftime('%b %d')}."
+            break
     if game.calendar.phase != "Free Agency":
         game.end_of_season(previous_label)
     result = state()
     result["notice"] = notice
     return result
+
+
+# ---------------------------------------------------------------------------
+# Trades
+# ---------------------------------------------------------------------------
+
+def _pick_key(pick):
+    return f"{pick.year}-{pick.round}-{pick.original_team.team_id}"
+
+
+def _pick_row(game, pick):
+    return {"key": _pick_key(pick), "label": pick.label(), "year": pick.year, "round": pick.round, "value": round(RLpicks.pick_value(game, pick))}
+
+
+def _tradeable_reason(game, player):
+    """None when the player can be traded now, otherwise why not."""
+    if player.contract_years <= 0:
+        return "His contract has run out."
+    today = game.calendar.current_date
+    if player.last_traded_date and (today - player.last_traded_date).days < 45:
+        return f"Traded recently ({45 - (today - player.last_traded_date).days} more days)."
+    if player.acquired_date:
+        days = (today - player.acquired_date).days
+        if days < 60 and not (type(player).__name__ == "Rookie" and days == 0):
+            return f"Signed recently ({60 - days} more days)."
+    return None
+
+
+def _asset_row(game, player):
+    reason = _tradeable_reason(game, player)
+    return {"id": player.player_id, "name": f"{player.player_first} {player.player_last}", "position": player.position_label, "age": player.age,
+            "ovr": player.overall, "potential": player.get_potential_grade(), "archetype": player.archetype, "salary": player.salary,
+            "years": player.contract_years, "value": round(calculate_trade_value(player), 1), "tradeable": reason is None, "reason": reason}
+
+
+def _need_trading():
+    game = _need_game()
+    if not is_trading_open(game):
+        raise ApiError(f"Trading is closed during the {game.calendar.phase} phase. It reopens at the next draft.")
+    return game
+
+
+def _side(game, team):
+    game.ensure_draft_picks()
+    return {"players": [_asset_row(game, p) for p in sorted(team.roster, key=lambda p: -p.overall)],
+            "picks": [_pick_row(game, p) for p in RLpicks.picks_owned(game, team)]}
+
+
+def trade_assets(team_id):
+    """What you and another team could put in a trade."""
+    game = _need_trading()
+    other = _team(team_id)
+    if other is game.user_team:
+        raise ApiError("Pick another team.")
+    team = game.user_team
+    return {"you": _side(game, team), "them": _side(game, other),
+            "team": {"id": other.team_id, "name": other.team_name, "tier": other.tier, "wins": other.wins, "losses": other.losses,
+                     "payroll": other.total_payroll(), "cap_text": game.cap_status(other)},
+            "your_roster": team.roster_count(), "your_payroll": team.total_payroll()}
+
+
+def _build_trade(team_id, give_players, give_picks, get_players, get_picks):
+    game = _need_trading()
+    other = _team(team_id)
+    if other is game.user_team:
+        raise ApiError("Pick another team.")
+    team = game.user_team
+    trade = Trade(game)
+    trade.select_team(team, other)
+    game.ensure_draft_picks()
+    picks = {_pick_key(p): p for p in game.draft_picks}
+    problems = []
+    for pid in give_players:
+        player = next((p for p in team.roster if p.player_id == pid), None)
+        problems.append(trade.add_offered_player(player)[1] if player else "One of your players isn't on your roster.")
+    for pid in get_players:
+        player = next((p for p in other.roster if p.player_id == pid), None)
+        problems.append(trade.add_requested_player(player)[1] if player else f"One of the players isn't on {other.team_name}.")
+    for key in give_picks:
+        problems.append(trade.add_offered_pick(picks[key])[1] if key in picks else "One of your picks no longer exists.")
+    for key in get_picks:
+        problems.append(trade.add_requested_pick(picks[key])[1] if key in picks else "One of the picks no longer exists.")
+    errors = [m for m in problems if "added to" not in m]
+    if errors:
+        raise ApiError(errors[0])
+    return game, team, other, trade
+
+
+def trade_preview(team_id, give_players, give_picks, get_players, get_picks):
+    """The totals the trade menu shows before you submit: value on each side and the roster and payroll afterwards."""
+    game, team, other, trade = _build_trade(team_id, give_players, give_picks, get_players, get_picks)
+    pick_offered, pick_requested = trade.pick_values()
+    offered = sum(calculate_trade_value(p) for p in trade.assets_offered) + pick_offered
+    requested = sum(calculate_trade_value(p) for p in trade.assets_requested) + pick_requested
+    sent = sum(p.salary for p in trade.assets_offered)
+    received = sum(p.salary for p in trade.assets_requested)
+    return {"offered": round(offered, 1), "requested": round(requested, 1), "empty": not (give_players or give_picks or get_players or get_picks),
+            "your_roster_after": team.roster_count() - len(give_players) + len(get_players), "their_roster_after": other.roster_count() + len(give_players) - len(get_players),
+            "your_payroll_after": team.total_payroll() - sent + received, "their_payroll_after": other.total_payroll() + sent - received,
+            "salary_sent": sent, "salary_received": received}
+
+
+def trade_submit(team_id, give_players, give_picks, get_players, get_picks):
+    """Proposes the trade. The other team accepts (and the trade happens) or says why not."""
+    game, team, other, trade = _build_trade(team_id, give_players, give_picks, get_players, get_picks)
+    if not (give_players or give_picks or get_players or get_picks):
+        raise ApiError("Choose something to trade first.")
+    accepted, message = trade.evaluate_trade()
+    if accepted:
+        trade.execute_trade()
+        print("Trade completed!")
+    return {"accepted": accepted, "message": message}
+
+
+def offers():
+    """CPU trade offers waiting for your answer."""
+    game = _need_trading()
+    game.expire_offers()
+    rows = []
+    for index, offer in enumerate(game.pending_offers):
+        send_value = sum(calculate_trade_value(p) for p in offer.offered) + sum(RLpicks.pick_value(game, p) for p in offer.picks_offered)
+        want_value = sum(calculate_trade_value(p) for p in offer.requested) + sum(RLpicks.pick_value(game, p) for p in offer.picks_requested)
+        rows.append({"index": index, "team": offer.team_a.team_name, "tier": offer.team_a.tier, "date": offer.date.strftime("%b %d, %Y"),
+                     "they_send": {"players": [_asset_row(game, p) for p in offer.offered], "picks": [_pick_row(game, p) for p in offer.picks_offered]},
+                     "they_want": {"players": [_asset_row(game, p) for p in offer.requested], "picks": [_pick_row(game, p) for p in offer.picks_requested]},
+                     "send_value": round(send_value, 1), "want_value": round(want_value, 1)})
+    return rows
+
+
+def offer_respond(index, accept):
+    """Accepts or declines an offer."""
+    game = _need_trading()
+    game.expire_offers()
+    if not 0 <= index < len(game.pending_offers):
+        raise ApiError("That offer is no longer available.")
+    offer = game.pending_offers[index]
+    if not accept:
+        game.pending_offers.remove(offer)
+        return {"completed": False, "message": "Offer declined."}
+    trade = offer.to_trade(game)
+    success, message = trade.evaluate_trade()
+    if success:
+        trade.execute_trade()
+        print("Trade completed!")
+    game.pending_offers.remove(offer)
+    return {"completed": success, "message": message if not success else f"Trade completed with the {offer.team_a.team_name}."}
+
+
+def trade_log():
+    """The most recent trades in the league, newest first."""
+    game = _need_game()
+    return [{"date": date.strftime("%b %d, %Y"), "text": text} for date, text in reversed(game.trade_log[-25:])]
+
+
+def picks(team_id=None):
+    """The draft picks a team owns, and the ones it has traded away."""
+    game = _need_game()
+    team = _team(team_id) if team_id else game.user_team
+    game.ensure_draft_picks()
+    return {"team": team.team_name, "owned": [_pick_row(game, p) for p in RLpicks.picks_owned(game, team)],
+            "traded_away": [{"label": f"{p.year} Round {p.round}", "owner": p.owner.team_name} for p in RLpicks.picks_traded_away(game, team)]}
+
+
+# ---------------------------------------------------------------------------
+# Stats, history, awards and money
+# ---------------------------------------------------------------------------
+
+def leaders():
+    """The top ten in each stat per game. A player needs a third of the games played so far to count."""
+    game = _need_game()
+    cats = []
+    for label, field in RLui.LEADER_CATEGORIES:
+        rows = []
+        for rank, (player, team) in enumerate(RLui.stat_leaders(game, field), start=1):
+            st = player.season_stats
+            rows.append({"rank": rank, "name": f"{player.player_first} {player.player_last}", "team": team.team_name, "value": round(st.per_game(field), 1),
+                         "games": st.games, "user": team is game.user_team})
+        cats.append({"label": label, "field": field, "rows": rows})
+    return {"categories": cats}
+
+
+def team_stats(team_id=None):
+    """Per game averages for every player on a team."""
+    game = _need_game()
+    team = _team(team_id) if team_id else game.user_team
+    rows = []
+    for player in sorted(team.roster, key=lambda p: p.season_stats.per_game("pts"), reverse=True):
+        st = player.season_stats
+        row = {"name": f"{player.player_first[0]}. {player.player_last}", "position": player.position, "games": st.games}
+        if st.games:
+            row.update({"mpg": round(st.per_game("min"), 1), "ppg": round(st.per_game("pts"), 1), "rpg": round(st.per_game("reb"), 1),
+                        "apg": round(st.per_game("ast"), 1), "spg": round(st.per_game("stl"), 1), "bpg": round(st.per_game("blk"), 1),
+                        "tov": round(st.per_game("tov"), 1), "fg": round(st.pct("fgm", "fga") * 100, 1), "tp": round(st.pct("tpm", "tpa") * 100, 1),
+                        "ft": round(st.pct("ftm", "fta") * 100, 1)})
+        rows.append(row)
+    return {"team": team.team_name, "rows": rows}
+
+
+def award_race():
+    """Who leads each regular season award right now."""
+    game = _need_game()
+    races = []
+    for name in RLawards.AWARD_NAMES[:4]:
+        top = RLawards.race(game, name)
+        if top:
+            races.append({"award": name, "rows": [{"rank": i, "name": f"{p.player_first} {p.player_last}", "team": t.team_name,
+                                                   "line": RLawards.stat_text(p.season_stats), "user": t is game.user_team}
+                                                  for i, (_, p, t) in enumerate(top, start=1)]})
+    return {"races": races}
+
+
+def payroll():
+    """Every team's payroll against the cap and the luxury tax line."""
+    game = _need_game()
+    rows = []
+    for team in sorted(game.teams, key=lambda t: t.total_payroll(), reverse=True):
+        total = team.total_payroll()
+        status = (f"Over the tax line by ${total - TAX_LINE:,}" if total > TAX_LINE else f"Over the cap by ${total - SALARY_CAP:,}" if total > SALARY_CAP
+                  else f"Cap space ${SALARY_CAP - total:,}")
+        rows.append({"team": team.team_name, "payroll": team.active_payroll(), "dead_cap": team.dead_cap, "total": total, "status": status,
+                     "tax_paid": team.tax_paid, "user": team is game.user_team})
+    return {"cap": SALARY_CAP, "tax_line": TAX_LINE, "tax_rate": TAX_RATE, "teams": rows,
+            "history": [{"season": label, "team": name, "payroll": total, "tax": tax} for label, name, total, tax in reversed(game.tax_history[-15:])]}
+
+
+def history():
+    """One row per finished season, and how your own team did."""
+    game = _need_game()
+    mine = game.user_team.team_name
+    seasons = []
+    for index, r in enumerate(game.history):
+        row = r["teams"].get(mine)
+        seasons.append({"index": index, "season": r["season"], "champion": r["champion"], "runner_up": r["runner_up"], "finals": r["finals"],
+                        "best_record": r["best_record"], "mvp": r["awards"].get("MVP", {}).get("name"), "finals_mvp": r["awards"].get("Finals MVP", {}).get("name"),
+                        "yours": row})
+    titles = sum(1 for r in game.history if r["champion"] == mine)
+    return {"seasons": seasons, "titles": titles, "team": mine}
+
+
+def season_detail(index):
+    """Everything recorded about one finished season: awards, All-League teams, stat leaders."""
+    game = _need_game()
+    if not 0 <= index < len(game.history):
+        raise ApiError("That season isn't on record.")
+    record = game.history[index]
+    return {"record": record, "award_names": RLawards.AWARD_NAMES, "all_league_names": RLawards.ALL_LEAGUE_NAMES}
+
+
+def awards():
+    """Winners of each award by season, and the players with the most awards of all time."""
+    game = _need_game()
+    winners = {name: [{"season": r["season"], **r["awards"][name]} for r in game.history if name in r["awards"]] for name in RLawards.AWARD_NAMES}
+    counts = RLawards.award_counts(game.history)
+    ranked = sorted(counts.items(), key=lambda item: (sum(item[1].values()), item[1].get("MVP", 0)), reverse=True)[:15]
+    return {"names": RLawards.AWARD_NAMES, "winners": winners,
+            "most": [{"name": name, "total": sum(a.values()), "detail": ", ".join(f"{c} {n}" for n, c in sorted(a.items(), key=lambda x: -x[1]))} for name, a in ranked]}
 
 
 # ---------------------------------------------------------------------------
@@ -665,7 +955,9 @@ def save_summary(data):
 API = {fn.__name__: fn for fn in (new_league, choose_team, state, teams, roster, standings, schedule, box_score, sim,
                                   quick_offseason, playoffs, sim_playoffs, finish_playoffs, draft_status, draft_start, draft_pick,
                                   draft_auto, draft_pass, release_player, contracts, contract_offer, contract_ask, contract_release,
-                                  open_free_agency, free_agents, sign_free_agent, fa_advance, export_save, import_save, save_summary)}
+                                  open_free_agency, free_agents, sign_free_agent, fa_advance, export_save, import_save, save_summary, series_games, series_box,
+                                  trade_assets, trade_preview, trade_submit, offers, offer_respond, trade_log, picks,
+                                  leaders, team_stats, award_race, payroll, history, season_detail, awards)}
 
 
 def call(name, args_json="[]"):
