@@ -132,6 +132,16 @@ def state():
     }
 
 
+def set_stop_on_offers(value):
+    """Whether simulations stop on the day a CPU team sends you a trade offer. Applies to the game in progress and to later games."""
+    global STOP_ON_OFFERS
+    STOP_ON_OFFERS = bool(value)
+    for game in (league, candidate):
+        if game is not None:
+            game.stop_on_offers = STOP_ON_OFFERS
+    return {"stop_on_offers": STOP_ON_OFFERS}
+
+
 def teams():
     """Every team, for the team picker on the roster screen."""
     game = _need_game()
@@ -1014,7 +1024,7 @@ def save_summary(data):
 # The one door the page uses
 # ---------------------------------------------------------------------------
 
-API = {fn.__name__: fn for fn in (new_league, choose_team, state, teams, roster, standings, schedule, box_score, sim,
+API = {fn.__name__: fn for fn in (set_stop_on_offers, new_league, choose_team, state, teams, roster, standings, schedule, box_score, sim,
                                   quick_offseason, playoffs, sim_playoffs, finish_playoffs, draft_status, draft_start, draft_pick,
                                   draft_auto, draft_pass, release_player, contracts, contract_offer, contract_ask, contract_release,
                                   open_free_agency, free_agents, sign_free_agent, fa_advance, export_save, import_save, save_summary, series_games, series_box,

@@ -2,6 +2,7 @@
 
 Run from the web-version folder with:   python -m unittest discover -s tests
 """
+import datetime
 import json
 import os
 import random
@@ -500,6 +501,9 @@ class TradeTests(unittest.TestCase):
 
 
 class OfferTests(unittest.TestCase):
+    def tearDown(self):
+        call("set_stop_on_offers", True)    # the setting is global, so put it back for the other tests
+
     def get_offer(self):
         for seed in range(20, 40):
             start(seed=seed, stops=True)
@@ -518,6 +522,38 @@ class OfferTests(unittest.TestCase):
         self.assertTrue(row["they_send"]["players"] or row["they_send"]["picks"])
         self.assertTrue(row["they_want"]["players"] or row["they_want"]["picks"])
         self.assertIn("tier", row)
+
+    def test_turning_the_pause_off_lets_simulations_run_through_offers(self):
+        for seed in range(20, 40):
+            start(seed=seed, stops=True)
+            for _ in range(8):
+                before = call("state")["data"]["iso_date"]
+                s = call("sim", "month")["data"]
+                if s["offers"]:
+                    stopped_days = (datetime.date.fromisoformat(s["iso_date"]) - datetime.date.fromisoformat(before)).days
+                    if stopped_days >= 30 or s["phase"] != "Regular Season":
+                        continue
+                    # the same stretch again with the pause off must not stop early
+                    self.assertTrue(call("set_stop_on_offers", False)["data"] == {"stop_on_offers": False})
+                    self.assertFalse(RLweb.league.stop_on_offers)
+                    now = call("state")["data"]["iso_date"]
+                    s2 = call("sim", "week")["data"]
+                    days = (datetime.date.fromisoformat(s2["iso_date"]) - datetime.date.fromisoformat(now)).days
+                    self.assertEqual(days, 7)
+                    self.compared = True
+                    return
+                if s["phase"] != "Regular Season":
+                    break
+        self.skipTest("no league in 20 had an offer that stopped a sim early") if not getattr(self, "compared", False) else None
+
+    def test_the_pause_setting_applies_to_new_and_loaded_games(self):
+        call("set_stop_on_offers", False)
+        start(seed=3)
+        self.assertFalse(RLweb.league.stop_on_offers)
+        saved = call("export_save")["data"]["data"]
+        call("set_stop_on_offers", True)
+        call("import_save", saved)
+        self.assertTrue(RLweb.league.stop_on_offers)
 
     def test_offered_players_carry_their_potential(self):
         self.get_offer()

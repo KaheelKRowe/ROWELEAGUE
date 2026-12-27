@@ -53,7 +53,7 @@ More detail is in [`web-version/README.md`](web-version/README.md) and [`termina
 
 ## How it is checked
 
-- 171 unit tests for the game engine (`terminal-version/RLtesting.py`) and 62 tests for the layer between the engine and the web page (`web-version/tests/`). The random number generator is seeded, so a failure can be repeated.
+- 171 unit tests for the game engine (`terminal-version/RLtesting.py`) and 65 tests for the layer between the engine and the web page (`web-version/tests/`). The random number generator is seeded, so a failure can be repeated.
 - Headless simulations of many seasons to check balance: league strength, how many different teams win titles, payrolls and the size of the free agent pool. These found real problems, such as superstars being too cheap to trade for and the free agent pool growing without limit, and both were fixed.
 - The web version was run end to end in a headless browser: a full season, playoffs, draft, contracts, free agency and trades.
 

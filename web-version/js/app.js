@@ -9,6 +9,7 @@ import * as store from "./storage.js";
 const app = document.getElementById("app");
 const toastBox = document.getElementById("toast");
 const AUTOSAVE = "Autosave";
+const SETTINGS_KEY = "rowe-league-settings";
 
 let engine = null;
 let screen = "loading";          // loading | start | new | game
@@ -31,12 +32,29 @@ let trade = { teamId: "", assets: null, give: new Set(), get: new Set(), givePic
 let lastSeries = null;           // the series dialog the box score was opened from
 let draftFilter = { position: "", sign: true };
 let faFilter = { position: "", fits: false, text: "" };
+let settings = loadSettings();   // kept in this browser: {stopOnOffers}
+let autosaveText = "";           // what the header says about the last autosave
+let autosaveTimer = null;
 let rosterMode = "players";      // players | depth
 let playerFilter = { text: "", team: "", position: "", free: "all" };   // the League > All players list
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+function loadSettings() {
+  try { return { stopOnOffers: true, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") }; } catch (error) { return { stopOnOffers: true }; }
+}
+
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (error) { /* storage blocked: the setting lasts for this visit */ }
+}
+
+/** The "pause for trade offers" checkbox, shown where you sim and on the offers screen. */
+function offerSetting() {
+  return `<label class="check"><input type="checkbox" data-change="stop-offers" ${settings.stopOnOffers ? "checked" : ""}> Pause simulations when a CPU team sends me a trade offer</label>
+    ${settings.stopOnOffers ? "" : `<p class="muted small">Offers still arrive and wait on the Trades tab until they expire. Simulations won't stop for them.</p>`}`;
+}
 
 // Dollar amounts the engine writes out in full ("$94,841,579") are shown short ("$94.8M").
 const shortMoney = (text) => String(text).replace(/\$(\d{1,3}(?:,\d{3}){2,})/g, (_, n) => `$${(Number(n.replace(/,/g, "")) / 1_000_000).toFixed(1)}M`);
@@ -191,7 +209,7 @@ function renderGame() {
   const tabs = tabList().map(([id, label]) => `<button class="tab ${view === id ? "active" : ""}" data-action="view" data-view="${id}">${label}</button>`).join("");
   return `<header class="topbar">
       <div><span class="team-name">${esc(game.team.name)}</span> <span class="record">${game.team.wins}-${game.team.losses}</span></div>
-      <div class="meta">${esc(game.date)} · ${esc(game.phase)} · ${esc(game.difficulty)}</div>
+      <div class="meta">${esc(game.date)} · ${esc(game.phase)} · ${esc(game.difficulty)}<span class="autosave">${autosaveText ? ` · ${esc(autosaveText)}` : ""}</span></div>
       <button class="ghost" data-action="home">Menu</button>
     </header>
     <nav class="tabs" aria-label="Sections">${tabs}</nav>
@@ -235,7 +253,7 @@ function renderDashboard() {
       <div class="card stat"><span class="label">Payroll</span><span class="value">${money(game.payroll)}</span><span class="muted small">${esc(game.cap_text)}</span></div>
       <div class="card stat"><span class="label">Roster</span><span class="value">${game.roster_count} / ${game.max_roster}</span><span class="muted small">Team OVR ${game.team.ovr.toFixed(1)}</span></div>
     </div>
-    <section class="card"><h2>${esc(game.action)}</h2>${play}${champion}</section>
+    <section class="card"><h2>${esc(game.action)}</h2>${play}${game.trading_open ? offerSetting() : ""}${champion}</section>
     ${simLog.length ? `<section class="card" aria-live="polite"><h2>What happened</h2><ul class="log">${simLog.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></section>` : ""}
     <div class="two-col">
       <section class="card"><h2>Recent results</h2>${gameRows(sim.played.slice(0, 5), "No games played yet.")}</section>
@@ -622,8 +640,9 @@ function assetLine(side) {
 function renderOffers() {
   const list = cache.offers;
   if (!list) return `<p class="muted">Loading...</p>`;
-  if (!list.length) return `<section class="card"><p>No trade offers right now. Offers expire if a player in them moves, and when the trade deadline arrives.</p></section>`;
-  return list.map((o) => `<section class="card"><h2>${esc(o.team)} <span class="muted small">${esc(o.tier)} · ${esc(o.date)}</span></h2>
+  const setting = `<section class="card">${offerSetting()}</section>`;
+  if (!list.length) return `${setting}<section class="card"><p>No trade offers right now. Offers expire if a player in them moves, and when the trade deadline arrives.</p></section>`;
+  return setting + list.map((o) => `<section class="card"><h2>${esc(o.team)} <span class="muted small">${esc(o.tier)} · ${esc(o.date)}</span></h2>
     <div class="two-col"><div><b>They send</b><div>${assetLine(o.they_send)}</div></div><div><b>They want</b><div>${assetLine(o.they_want)}</div></div></div>
     <p class="muted small">Value they send: ${o.send_value} · Value they want: ${o.want_value}</p>
     <div class="sim-buttons"><button class="primary" data-action="offer-accept" data-index="${o.index}">Accept</button><button data-action="offer-decline" data-index="${o.index}">Decline</button></div></section>`).join("");
@@ -871,6 +890,7 @@ async function applyState(state, log = []) {
   render();
   await loadView();
   if (game.season !== season) await autosave();
+  else queueAutosave();
 }
 
 async function showGame(state) {
@@ -884,10 +904,26 @@ async function showGame(state) {
   await loadView();
 }
 
+/** Saves the game under the name "Autosave". Quiet if the game can't be saved right now (a draft in progress): it tries again after the next change. */
 async function autosave() {
-  const result = await run("export_save");
-  if (!result) return;
-  await store.put({ name: AUTOSAVE, savedAt: new Date().toISOString(), summary: result.data.summary, data: result.data.data });
+  clearTimeout(autosaveTimer);
+  if (screen !== "game") return;
+  try {
+    const result = await engine.call("export_save");
+    if (!result.ok) return;
+    await store.put({ name: AUTOSAVE, savedAt: new Date().toISOString(), summary: result.data.summary, data: result.data.data });
+    autosaveText = `Autosaved ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+  } catch (error) {
+    autosaveText = "Autosave failed";
+  }
+  const el = document.querySelector(".autosave");
+  if (el) el.textContent = autosaveText ? ` · ${autosaveText}` : "";
+}
+
+/** Autosaves a moment after the last change, so a burst of clicks makes one save. */
+function queueAutosave() {
+  clearTimeout(autosaveTimer);
+  autosaveTimer = setTimeout(autosave, 1200);
 }
 
 function base64ToBytes(text) {
@@ -920,7 +956,7 @@ function download(name, data) {
 /** Reloads the header state after something changed your roster or payroll. */
 async function refreshGame() {
   const result = await run("state");
-  if (result) game = result.data;
+  if (result) { game = result.data; queueAutosave(); }
 }
 
 async function trySign(id, offer) {
@@ -1147,6 +1183,12 @@ const changes = {
   "draft-sign"(el) { draftFilter.sign = el.checked; },
   "fa-position"(el) { faFilter.position = el.value; render(true); },
   "fa-text"(el) { faFilter.text = el.value; render(true); },
+  async "stop-offers"(el) {
+    settings.stopOnOffers = el.checked;
+    saveSettings();
+    render(true);
+    await run("set_stop_on_offers", settings.stopOnOffers);
+  },
   "fa-fits"(el) { faFilter.fits = el.checked; render(true); },
   "pl-text"(el) { playerFilter.text = el.value; render(true); },
   "pl-team"(el) { playerFilter.team = el.value; render(true); },
@@ -1230,6 +1272,7 @@ async function boot() {
     render();
     return;
   }
+  if (!settings.stopOnOffers) await run("set_stop_on_offers", false);
   saves = await store.list();
   screen = "start";
   render();

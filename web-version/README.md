@@ -54,5 +54,5 @@ After you change a Python or JavaScript file, bump `VERSION` in `js/engine.js` s
 ## Notes
 
 - A draft in progress can't be saved (the draft isn't part of a save file), so finish it in one sitting. Everything else can be saved at any time.
-- The page autosaves when a new season starts.
+- The page autosaves a moment after each change (a sim, a trade, a signing), except while a draft is in progress. Each autosave replaces the last one, so use a named save to keep a point you want to return to.
 - Saves are kept in the browser's own storage. Clearing site data deletes them, so use Download to keep a copy.
