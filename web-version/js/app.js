@@ -25,6 +25,7 @@ let picksTeam = null;           // team id shown on the roster screen (null = yo
 let sort = { key: "ovr", dir: -1 };
 let saves = [];
 let modal = "";
+let question = null;             // the yes/no dialog being shown: {title, message, ok, danger, resolve}
 let leagueTab = "leaders";      // players | leaders | teamstats | race | payroll | history | awards
 let statsTeam = null;
 let tradeTab = "propose";        // propose | offers | picks | log
@@ -107,8 +108,32 @@ async function working(text, task) {
 function render(keepScroll = false) {
   const y = window.scrollY;
   const body = { loading: renderLoading, start: renderStart, new: renderNewGame, game: renderGame }[screen]();
-  app.innerHTML = body + modal + (busy ? `<div class="busy"><div class="spinner"></div><p>${esc(busy)}</p></div>` : "");
+  app.innerHTML = body + modal + questionHtml() + (busy ? `<div class="busy"><div class="spinner"></div><p>${esc(busy)}</p></div>` : "");
   window.scrollTo(0, keepScroll ? y : 0);
+  if (question) app.querySelector("[data-action=answer-yes]")?.focus();
+}
+
+/** Asks a yes/no question in a dialog on the page (not the browser's pop-up). Resolves true for OK and false for Cancel. */
+function ask(message, { title = "Are you sure?", ok = "OK", danger = false } = {}) {
+  return new Promise((resolve) => {
+    question = { title, message, ok, danger, resolve };
+    render(true);
+  });
+}
+
+function answer(yes) {
+  const q = question;
+  question = null;
+  render(true);
+  q?.resolve(yes);
+}
+
+function questionHtml() {
+  if (!question) return "";
+  const q = question;
+  return `<div class="overlay confirm-overlay"><div class="dialog narrow-dialog" role="alertdialog" aria-modal="true" aria-labelledby="ask-title" aria-describedby="ask-text">
+    <h2 id="ask-title">${esc(q.title)}</h2><p id="ask-text">${esc(q.message)}</p>
+    <div class="sim-buttons"><button class="${q.danger ? "danger" : "primary"}" data-action="answer-yes">${esc(q.ok)}</button><button data-action="answer-no">Cancel</button></div></div></div>`;
 }
 
 function table(columns, rows, { sortable = false, rowClass = () => "", wrap = false } = {}) {
@@ -999,7 +1024,7 @@ const actions = {
     await autosave();
   },
   async home() {
-    if (screen === "game" && !confirm("Go back to the main menu? Unsaved progress since your last save is lost.")) return;
+    if (screen === "game" && !(await ask("Unsaved progress since your last save is lost.", { title: "Go back to the main menu?", ok: "Main menu" }))) return;
     screen = "start";
     saves = await store.list();
     render();
@@ -1017,12 +1042,12 @@ const actions = {
   },
   async sim(el) {
     const mode = el.dataset.mode;
-    if (mode === "season" && !confirm("Simulate the rest of the regular season?")) return;
+    if (mode === "season" && !(await ask("The game plays every remaining regular season game.", { title: "Simulate the rest of the season?", ok: "Simulate" }))) return;
     const result = await working("Simulating...", () => run("sim", mode));
     if (result) await applyState(result.data, result.log);
   },
   async "quick-offseason"() {
-    if (!confirm("Let the game play the rest of the offseason for you? The playoffs are simulated, the draft is auto-picked, your players are re-signed if they are willing, your roster is filled and free agency runs to the end.")) return;
+    if (!(await ask("The playoffs are simulated, the draft is auto-picked, your players are re-signed if they are willing, your roster is filled and free agency runs to the end.", { title: "Skip the rest of the offseason?", ok: "Skip it" }))) return;
     const result = await working("Running the playoffs, draft and free agency...", () => run("quick_offseason"));
     if (!result) return;
     const champion = result.data.champions.length ? `Last champion: ${result.data.champions[result.data.champions.length - 1]}` : "";
@@ -1053,7 +1078,7 @@ const actions = {
     if (result) { await refreshGame(); cache.draft = result.data; render(true); }
   },
   async release(el) {
-    if (!confirm(`Release ${el.dataset.name}? His salary stays on your cap as dead money.`)) return;
+    if (!(await ask("His salary stays on your cap as dead money.", { title: `Release ${el.dataset.name}?`, ok: "Release", danger: true }))) return;
     const result = await run("release_player", el.dataset.id);
     if (!result) return;
     game = result.data;
@@ -1065,7 +1090,7 @@ const actions = {
     toast(result.data.salary ? `He would re-sign for ${money(result.data.salary)} a year.` : "Nothing you can offer will keep him. He is leaving either way.");
   },
   async "contract-release"(el) {
-    if (!confirm("Let him go to free agency?")) return;
+    if (!(await ask("He leaves your team and joins the free agent pool.", { title: "Let him go to free agency?", ok: "Let him go", danger: true }))) return;
     const result = await run("contract_release", el.dataset.id);
     if (result) { cache.contracts = result.data; await refreshGame(); render(true); }
   },
@@ -1082,7 +1107,7 @@ const actions = {
   },
   async "fa-advance"(el) {
     const days = Number(el.dataset.days);
-    if (days === 0 && !confirm("Skip to the end of free agency? You won't be able to sign anyone else this period.")) return;
+    if (days === 0 && !(await ask("You won't be able to sign anyone else this period.", { title: "Skip to the end of free agency?", ok: "Skip ahead" }))) return;
     const result = await working("Running free agency...", () => run("fa_advance", days));
     if (!result) return;
     if (result.data.notice) toast(result.data.notice);
@@ -1140,6 +1165,8 @@ const actions = {
     const result = await run("box_score", Number(el.dataset.index));
     if (result) { modal = renderBox(result.data); render(true); }
   },
+  "answer-yes"() { answer(true); },
+  "answer-no"() { answer(false); },
   "close-modal"(el, event) {
     if (event && event.target.closest("[data-stop]") && !event.target.closest("[data-action='close-modal']")) return;
     modal = "";
@@ -1157,7 +1184,7 @@ const actions = {
     if (record) download(record.name, record.data);
   },
   async "delete-slot"(el) {
-    if (!confirm(`Delete the save "${el.dataset.name}"?`)) return;
+    if (!(await ask("This can't be undone.", { title: `Delete the save "${el.dataset.name}"?`, ok: "Delete", danger: true }))) return;
     await store.remove(el.dataset.name);
     saves = await store.list();
     render(true);
@@ -1229,7 +1256,7 @@ const submits = {
     const name = new FormData(form).get("name").trim();
     if (!name) return;
     const existing = saves.some((s) => s.name === name);
-    if (existing && !confirm(`Replace the save "${name}"?`)) return;
+    if (existing && !(await ask("The old save with this name is overwritten.", { title: `Replace the save "${name}"?`, ok: "Replace", danger: true }))) return;
     const result = await run("export_save");
     if (!result) return;
     await store.put({ name, savedAt: new Date().toISOString(), summary: result.data.summary, data: result.data.data });
@@ -1255,6 +1282,7 @@ app.addEventListener("submit", async (event) => {
   if (!busy) await submits[form.dataset.submit]?.(form);
 });
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && question) { answer(false); return; }
   if (event.key === "Escape" && modal) { modal = ""; lastSeries = null; render(true); }
 });
 

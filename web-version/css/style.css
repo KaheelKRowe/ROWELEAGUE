@@ -159,3 +159,9 @@ td.short { background: var(--warn); }
 .needs .num { padding-left: 1.2rem; }
 .depth .table-wrap { overflow-x: auto; }
 .needs th[scope="row"] { text-align: left; font-weight: 600; padding-right: 1rem; }
+
+/* yes/no questions shown on the page */
+.confirm-overlay { z-index: 60; align-items: center; }
+.confirm-overlay .dialog { max-width: 28rem; }
+.confirm-overlay h2 { margin-top: 0; }
+.confirm-overlay button.danger { background: var(--loss); border-color: var(--loss); color: #1b0606; font-weight: 600; }
