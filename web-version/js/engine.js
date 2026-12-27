@@ -1,6 +1,6 @@
 /* The page's side of the conversation with the Python engine (see worker.js and engine/RLweb.py). */
 const DEFAULT_PYODIDE = "https://cdn.jsdelivr.net/npm/pyodide@314.0.8/";
-const VERSION = "2";   // change to make browsers fetch the game files again
+const VERSION = "4";   // change to make browsers fetch the game files again
 
 export class Engine {
   constructor(onProgress) {

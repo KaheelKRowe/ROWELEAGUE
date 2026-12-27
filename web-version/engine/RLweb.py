@@ -23,7 +23,7 @@ from RLcontracts import ContractsPending, evaluate_offer, min_acceptable_salary,
 from RLdifficulty import DIFFICULTIES
 from RLdraft import Draft
 from RLleague import League
-from RLteam import MAX_ROSTER, MIN_ROSTER, SALARY_CAP, TAX_LINE, TAX_RATE, RosterTooSmall
+from RLteam import MAX_ROSTER, MIN_ROSTER, POSITIONS, SALARY_CAP, TAX_LINE, TAX_RATE, RosterTooSmall, Team
 from RLtrades import Trade, calculate_trade_value, is_trading_open
 
 league = None      # the game being played
@@ -148,7 +148,7 @@ def roster(team_id=None):
         st = p.season_stats
         players.append({
             "id": p.player_id, "name": f"{p.player_first} {p.player_last}", "position": p.position_label, "age": p.age,
-            "ovr": p.overall, "archetype": p.archetype, "potential": p.get_potential_grade(), "salary": p.salary,
+            "ovr": p.overall, "archetype": p.archetype, "potential": p.get_potential_grade(), "pot_rank": _pot_rank(p), "salary": p.salary,
             "years": p.contract_years, "expired": p.contract_years <= 0, "minutes": p.minutes,
             "games": st.games, "ppg": round(st.per_game("pts"), 1), "rpg": round(st.per_game("reb"), 1), "apg": round(st.per_game("ast"), 1),
         })
@@ -177,6 +177,61 @@ def standings():
             rows.append({"division": division, "teams": teams_data})
         conferences.append({"conference": conference, "divisions": rows})
     return {"conferences": conferences}
+
+
+def _pot_rank(player):
+    """Potential grades as a number (D=0 up to S=4) so a list can be sorted by potential and not alphabetically."""
+    return "DCBAS".index(player.get_potential_grade())
+
+
+def _depth_numbers(players):
+    """How many players' worth of depth a group of players gives at each position, and which positions are short (under two)."""
+    depth = {pos: Team.depth_of(players, pos) for pos in POSITIONS}
+    return {"depth": depth, "needs": [pos for pos in POSITIONS if depth[pos] < 2]}
+
+
+def depth_chart(team_id=None):
+    """Who plays each position on a team and how many of the 48 minutes they get there. Defaults to the user's team."""
+    game = _need_game()
+    team = _team(team_id) if team_id else game.user_team
+    chart = team.depth_chart()
+    positions = []
+    for pos in POSITIONS:
+        rows = []
+        for rank, (p, minutes, rating, own) in enumerate(chart[pos]):
+            rows.append({"id": p.player_id, "name": f"{p.player_first} {p.player_last}", "age": p.age, "ovr": p.overall, "rating": rating,
+                         "own": own, "listed": p.position_label, "minutes": round(minutes, 1), "role": "Starter" if rank == 0 else ("Backup" if rank == 1 else "Reserve")})
+        positions.append({"position": pos, "players": rows})
+    shown = {row["id"] for entry in positions for row in entry["players"]}
+    out = [{"id": p.player_id, "name": f"{p.player_first} {p.player_last}", "position": p.position_label, "ovr": p.overall, "age": p.age}
+           for p in sorted(team.roster, key=lambda p: -p.overall) if p.player_id not in shown]
+    numbers = _depth_numbers(team.roster)
+    for entry in positions:
+        entry["depth"] = numbers["depth"][entry["position"]]
+        entry["need"] = entry["position"] in numbers["needs"]
+    return {"team": {"id": team.team_id, "name": team.team_name, "is_user": team is game.user_team}, "positions": positions, "out": out,
+            "needs": numbers["needs"]}
+
+
+def league_players():
+    """Every player in the league, with his team (or "Free agent"), for the all-players list."""
+    game = _need_game()
+    rows = []
+
+    def add(p, team):
+        st = p.season_stats
+        rows.append({"id": p.player_id, "name": f"{p.player_first} {p.player_last}", "team": team.team_name if team else "Free agent",
+                     "team_id": team.team_id if team else None, "user": team is game.user_team, "position": p.position_label,
+                     "age": p.age, "ovr": p.overall, "potential": p.get_potential_grade(), "pot_rank": _pot_rank(p), "archetype": p.archetype,
+                     "salary": p.salary, "years": p.contract_years, "games": st.games,
+                     "ppg": round(st.per_game("pts"), 1), "rpg": round(st.per_game("reb"), 1), "apg": round(st.per_game("ast"), 1)})
+
+    for team in game.teams:
+        for p in team.roster:
+            add(p, team)
+    for p in game.free_agents:
+        add(p, None)
+    return {"players": rows, "teams": [t.team_name for t in sorted(game.teams, key=lambda t: t.team_name)]}
 
 
 def schedule():
@@ -407,7 +462,9 @@ def draft_status():
     game = _need_draft()
     user = game.user_team
     info = {"phase": game.calendar.phase, "done": game.draft_done, "started": draft is not None, "year": game.calendar.get_draft_year(),
-            "roster_count": user.roster_count(), "max_roster": MAX_ROSTER}
+            "roster_count": user.roster_count(), "max_roster": MAX_ROSTER,
+            # players whose contracts have run out may leave, so the needs count only the players still under contract
+            "needs": _depth_numbers([p for p in user.roster if p.contract_years > 0])}
     if draft is None:
         return info
     on_clock = draft.team_on_clock()
@@ -587,7 +644,7 @@ def free_agents():
     game = _need_game()
     team = game.user_team
     return {"players": [{"id": p.player_id, "name": f"{p.player_first} {p.player_last}", "position": p.position_label, "age": p.age, "ovr": p.overall,
-                         "potential": p.get_potential_grade(), "archetype": p.archetype, "salary": p.salary, "years": p.contract_years,
+                         "potential": p.get_potential_grade(), "pot_rank": _pot_rank(p), "archetype": p.archetype, "salary": p.salary, "years": p.contract_years,
                          "fits": team.can_sign(p)[0]} for p in sorted(game.free_agents, key=lambda p: -p.overall)],
             "payroll": team.total_payroll(), "cap": team.salary_cap, "cap_space": max(0, team.available_salary()),
             "roster_count": team.roster_count(), "max_roster": MAX_ROSTER, "min_roster": MIN_ROSTER}
@@ -714,7 +771,8 @@ def trade_assets(team_id):
     return {"you": _side(game, team), "them": _side(game, other),
             "team": {"id": other.team_id, "name": other.team_name, "tier": other.tier, "wins": other.wins, "losses": other.losses,
                      "payroll": other.total_payroll(), "cap_text": game.cap_status(other)},
-            "your_roster": team.roster_count(), "your_payroll": team.total_payroll()}
+            "your_roster": team.roster_count(), "your_payroll": team.total_payroll(),
+            "needs": {"you": _depth_numbers(team.roster), "them": _depth_numbers(other.roster)}}
 
 
 def _build_trade(team_id, give_players, give_picks, get_players, get_picks):
@@ -752,7 +810,11 @@ def trade_preview(team_id, give_players, give_picks, get_players, get_picks):
     requested = sum(calculate_trade_value(p) for p in trade.assets_requested) + pick_requested
     sent = sum(p.salary for p in trade.assets_offered)
     received = sum(p.salary for p in trade.assets_requested)
-    return {"offered": round(offered, 1), "requested": round(requested, 1), "empty": not (give_players or give_picks or get_players or get_picks),
+    sent_ids = {p.player_id for p in trade.assets_offered}
+    got_ids = {p.player_id for p in trade.assets_requested}
+    your_after = [p for p in team.roster if p.player_id not in sent_ids] + list(trade.assets_requested)
+    their_after = [p for p in other.roster if p.player_id not in got_ids] + list(trade.assets_offered)
+    return {"needs_after": {"you": _depth_numbers(your_after), "them": _depth_numbers(their_after)}, "offered": round(offered, 1), "requested": round(requested, 1), "empty": not (give_players or give_picks or get_players or get_picks),
             "your_roster_after": team.roster_count() - len(give_players) + len(get_players), "their_roster_after": other.roster_count() + len(give_players) - len(get_players),
             "your_payroll_after": team.total_payroll() - sent + received, "their_payroll_after": other.total_payroll() + sent - received,
             "salary_sent": sent, "salary_received": received}
@@ -956,7 +1018,7 @@ API = {fn.__name__: fn for fn in (new_league, choose_team, state, teams, roster,
                                   quick_offseason, playoffs, sim_playoffs, finish_playoffs, draft_status, draft_start, draft_pick,
                                   draft_auto, draft_pass, release_player, contracts, contract_offer, contract_ask, contract_release,
                                   open_free_agency, free_agents, sign_free_agent, fa_advance, export_save, import_save, save_summary, series_games, series_box,
-                                  trade_assets, trade_preview, trade_submit, offers, offer_respond, trade_log, picks,
+                                  depth_chart, league_players, trade_assets, trade_preview, trade_submit, offers, offer_respond, trade_log, picks,
                                   leaders, team_stats, award_race, payroll, history, season_detail, awards)}
 
 

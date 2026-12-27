@@ -219,6 +219,36 @@ class TeamTests(unittest.TestCase):
         self.assertEqual(self.team.depth_at("PG"), 2.0)
         self.assertEqual(self.team.get_positional_needs(), [])
 
+    def test_depth_chart_matches_the_minutes_the_simulation_uses(self):
+        for pos in PRINT_POSITIONS:
+            for ovr in (75, 65, 58):
+                self.team.add_player(make_player(pos, ovr, salary=500_000))
+        self.team.assign_minutes()
+        chart = self.team.depth_chart()
+        self.assertEqual(list(chart), PRINT_POSITIONS)
+        per_player = {}
+        for pos, entries in chart.items():
+            self.assertEqual(entries[0][0].overall, 75)              # the best player at the position is the starter
+            self.assertEqual(entries, sorted(entries, key=lambda e: (-e[1], -e[2])))
+            for player, minutes, rating, own in entries:
+                per_player[player] = per_player.get(player, 0) + minutes
+        for p in self.team.roster:
+            self.assertAlmostEqual(per_player.get(p, 0), p.minutes, delta=1.5)
+
+    def test_depth_chart_does_not_change_anything(self):
+        for pos in PRINT_POSITIONS:
+            self.team.add_player(make_player(pos, 70, salary=500_000))
+        self.team.assign_minutes()
+        before = [p.minutes for p in self.team.roster]
+        self.team.depth_chart()
+        self.assertEqual(before, [p.minutes for p in self.team.roster])
+
+    def test_depth_of_works_on_any_list_of_players(self):
+        players = [make_player("PG", 60), make_player("SG", 60)]
+        players[1].secondary_position = "PG"
+        self.assertEqual(Team.depth_of(players, "PG"), 1.5)
+        self.assertEqual(Team.depth_of([], "PG"), 0)
+
     def test_minutes_add_up_and_respect_the_cap(self):
         for pos in PRINT_POSITIONS * 2:
             self.team.add_player(make_player(pos, random.randint(55, 90), salary=500_000))

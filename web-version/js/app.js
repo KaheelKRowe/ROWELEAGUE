@@ -24,13 +24,15 @@ let picksTeam = null;           // team id shown on the roster screen (null = yo
 let sort = { key: "ovr", dir: -1 };
 let saves = [];
 let modal = "";
-let leagueTab = "leaders";      // leaders | teamstats | race | payroll | history | awards
+let leagueTab = "leaders";      // players | leaders | teamstats | race | payroll | history | awards
 let statsTeam = null;
 let tradeTab = "propose";        // propose | offers | picks | log
 let trade = { teamId: "", assets: null, give: new Set(), get: new Set(), givePicks: new Set(), getPicks: new Set(), preview: null };
 let lastSeries = null;           // the series dialog the box score was opened from
 let draftFilter = { position: "", sign: true };
 let faFilter = { position: "", fits: false, text: "" };
+let rosterMode = "players";      // players | depth
+let playerFilter = { text: "", team: "", position: "", free: "all" };   // the League > All players list
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -241,22 +243,36 @@ function renderDashboard() {
     </div>`;
 }
 
-function renderRoster() {
-  if (!cache.roster) return `<p class="muted">Loading...</p>`;
-  const { team, players } = cache.roster;
-  const options = (cache.teams || []).map((t) => `<option value="${t.id}" ${t.id === team.id ? "selected" : ""}>${esc(t.name)}${t.user ? " (you)" : ""}</option>`).join("");
-  const rows = [...players].sort((a, b) => {
-    const x = a[sort.key], y = b[sort.key];
+/** Sorts rows by the chosen column. A column the rows don't have falls back to OVR, so switching screens never breaks the sort. */
+function sortRows(rows, fallback = "ovr") {
+  const key = rows.length && rows[0][sort.key] !== undefined ? sort.key : fallback;
+  return [...rows].sort((a, b) => {
+    const x = a[key], y = b[key];
     return (typeof x === "string" ? x.localeCompare(y) : x - y) * sort.dir;
   });
-  return `<div class="toolbar"><label>Team <select data-change="roster-team">${options}</select></label>
-      <span class="muted">${esc(team.conference)} · ${esc(team.division)} · ${team.wins}-${team.losses} · Team OVR ${team.ovr.toFixed(1)} · Payroll ${money(team.payroll)} · ${esc(team.cap_text)}${team.dead_cap ? ` · Dead cap ${money(team.dead_cap)}` : ""}</span></div>
-    ${table([
+}
+
+function rosterNav() {
+  return `<div class="subtabs">${[["players", "Players"], ["depth", "Depth chart"]].map(([id, label]) => `<button class="subtab ${rosterMode === id ? "active" : ""}" data-action="roster-mode" data-mode="${id}">${label}</button>`).join("")}</div>`;
+}
+
+function rosterToolbar(team, extra = "") {
+  const options = (cache.teams || []).map((t) => `<option value="${t.id}" ${t.id === team.id ? "selected" : ""}>${esc(t.name)}${t.user ? " (you)" : ""}</option>`).join("");
+  return `<div class="toolbar"><label>Team <select data-change="roster-team">${options}</select></label>${extra}</div>`;
+}
+
+function renderRoster() {
+  if (!cache.roster) return rosterNav() + `<p class="muted">Loading...</p>`;
+  if (rosterMode === "depth") return rosterNav() + renderDepth();
+  const { team, players } = cache.roster;
+  const rows = sortRows(players);
+  return rosterNav() + rosterToolbar(team, `<span class="muted">${esc(team.conference)} · ${esc(team.division)} · ${team.wins}-${team.losses} · Team OVR ${team.ovr.toFixed(1)} · Payroll ${money(team.payroll)} · ${esc(team.cap_text)}${team.dead_cap ? ` · Dead cap ${money(team.dead_cap)}` : ""}</span>`) +
+    table([
       { key: "name", label: "Player", value: (p) => p.name },
       { key: "position", label: "Pos", value: (p) => p.position },
       { key: "age", label: "Age", num: true, value: (p) => p.age },
       { key: "ovr", label: "OVR", num: true, value: (p) => p.ovr },
-      { key: "potential", label: "Pot", value: (p) => p.potential },
+      { key: "pot_rank", label: "Pot", value: (p) => p.potential },
       { key: "archetype", label: "Archetype", value: (p) => p.archetype },
       { key: "salary", label: "Salary", num: true, value: (p) => money(p.salary) },
       { key: "years", label: "Yrs", num: true, html: (p) => p.expired ? `<span class="tag">expired</span>` : p.years },
@@ -264,7 +280,28 @@ function renderRoster() {
       { key: "ppg", label: "PPG", num: true, value: (p) => (p.games ? p.ppg.toFixed(1) : "-") },
       { key: "rpg", label: "RPG", num: true, value: (p) => (p.games ? p.rpg.toFixed(1) : "-") },
       { key: "apg", label: "APG", num: true, value: (p) => (p.games ? p.apg.toFixed(1) : "-") },
-    ], rows, { sortable: true, rowClass: (p) => (p.expired ? "expired" : "") })}`;
+    ], rows, { sortable: true, rowClass: (p) => (p.expired ? "expired" : "") });
+}
+
+/** The depth chart: one card per position with the players who play it and their minutes there. */
+function renderDepth() {
+  const d = cache.depth;
+  if (!d) return `<p class="muted">Loading...</p>`;
+  const cards = d.positions.map((pos) => `<section class="card depth ${pos.need ? "need" : ""}">
+      <h3>${pos.position} <span class="muted small">depth ${pos.depth.toFixed(1)}${pos.need ? ` · <b>need</b>` : ""}</span></h3>
+      ${pos.players.length ? table([
+        { label: "#", num: true, html: (p) => `<span title="${p.role}">${p.role === "Starter" ? "<b>1</b>" : p.role === "Backup" ? "2" : "3+"}</span>` },
+        { label: "Player", html: (p) => `${esc(p.name)}${p.own ? "" : ` <span class="muted small">(${esc(p.listed)})</span>`}` },
+        { label: "Rating", num: true, value: (p) => p.rating },
+        { label: "Min", num: true, value: (p) => p.minutes.toFixed(1) },
+      ], pos.players) : `<p class="muted">Nobody plays here.</p>`}
+    </section>`).join("");
+  const out = d.out.length ? `<section class="card"><h3>Not in the rotation</h3>${table([
+    { label: "Player", value: (p) => p.name }, { label: "Pos", value: (p) => p.position }, { label: "Age", num: true, value: (p) => p.age }, { label: "OVR", num: true, value: (p) => p.ovr },
+  ], d.out)}</section>` : "";
+  const note = d.needs.length ? `<b>${esc(d.team.name)} is short at ${d.needs.join(", ")}.</b> ` : "";
+  return `${rosterToolbar(d.team)}<p class="muted">${note}Each position has 48 minutes a game. A player's rating is what he would be at that spot, and "(SG)" next to a name means it is not his main position. Depth counts a main-position player as 1 and a second-position player as half. Under 2 is a need. In the # column, 1 is the starter and 2 the backup.</p>
+    <div class="depth-grid">${cards}</div>${out}`;
 }
 
 function renderStandings() {
@@ -373,10 +410,19 @@ function bracketHtml(data) {
     ${bracketSide(data, "Western", true)}</div></div>`;
 }
 
-function rookieTable(list, buttonLabel) {
+/** Your depth at each position during the draft, with the short positions shaded. */
+function draftNeeds(n) {
+  const list = n.needs.length ? `You are short at ${n.needs.join(", ")}.` : "You have no positional needs.";
+  return `<div class="table-wrap needs"><table><thead><tr><th>Your depth</th>${POS_LIST.map((pos) => `<th class="num">${pos}</th>`).join("")}</tr></thead>
+    <tbody><tr><th scope="row">Players</th>${POS_LIST.map((pos) => `<td class="num ${n.needs.includes(pos) ? "short" : ""}">${n.depth[pos].toFixed(1)}</td>`).join("")}</tr></tbody></table></div>
+    <p class="muted small">${list} Under 2 is a need (shaded). Players whose contracts have run out aren't counted. Prospects whose main position is a need are tagged.</p>`;
+}
+
+function rookieTable(list, buttonLabel, needs = null) {
   const rows = list.filter((p) => !draftFilter.position || p.position === draftFilter.position);
   return table([
-    { label: "Player", value: (p) => p.name }, { label: "Pos", value: (p) => p.position },
+    { label: "Player", value: (p) => p.name },
+    { label: "Pos", html: (p) => `${esc(p.position)}${needs && needs.needs.includes(p.position.split("/")[0]) ? ` <span class="tag need" title="Fills a position you are short at">need</span>` : ""}` },
     { label: "Age", num: true, value: (p) => p.age }, { label: "OVR", num: true, value: (p) => p.ovr },
     { label: "Pot", value: (p) => p.potential }, { label: "Archetype", value: (p) => p.archetype },
     { label: "", html: (p) => `<button class="primary" data-action="draft-pick" data-id="${p.id}">${buttonLabel}</button>` },
@@ -420,7 +466,8 @@ function renderDraft() {
         <label class="check"><input type="checkbox" data-change="draft-sign" ${draftFilter.sign ? "checked" : ""}> Sign the player I draft (uncheck to send him to free agency)</label>
         <button data-action="draft-auto">Auto-pick the best available</button><button class="ghost" data-action="draft-pass">Pass</button></div>
       ${full ? `<div class="banner">Your roster is full (${d.max_roster}). Release a player to sign a rookie. Released salary stays on your cap.<div class="row-buttons wrap">${d.signable.map((p) => `<button class="ghost danger" data-action="release" data-id="${p.id}" data-name="${esc(p.name)}">Release ${esc(p.name)} (${p.ovr}, ${money(p.salary)})</button>`).join("")}</div></div>` : ""}
-      ${rookieTable(d.prospects, "Draft")}`;
+      ${draftNeeds(d.needs)}
+      ${rookieTable(d.prospects, "Draft", d.needs)}`;
   } else {
     draftHtml = `<p>The ${d.year} draft is finished.</p>`;
   }
@@ -442,7 +489,7 @@ function renderFreeAgency() {
   if (!f) return `<p class="muted">Loading...</p>`;
   const text = faFilter.text.trim().toLowerCase();
   const rows = f.players.filter((p) => (!faFilter.position || p.position === faFilter.position) && (!faFilter.fits || p.fits) && (!text || p.name.toLowerCase().includes(text)));
-  const key = ["name", "position", "age", "ovr", "potential", "archetype", "salary", "years"].includes(sort.key) ? sort.key : "ovr";
+  const key = ["name", "position", "age", "ovr", "pot_rank", "archetype", "salary", "years"].includes(sort.key) ? sort.key : "ovr";
   const sorted = rows.slice().sort((a, b) => {
     const x = a[key], y = b[key];
     return (typeof x === "string" ? x.localeCompare(y) : x - y) * sort.dir;
@@ -462,7 +509,7 @@ function renderFreeAgency() {
     ${table([
       { key: "name", label: "Player", value: (p) => p.name }, { key: "position", label: "Pos", value: (p) => p.position },
       { key: "age", label: "Age", num: true, value: (p) => p.age }, { key: "ovr", label: "OVR", num: true, value: (p) => p.ovr },
-      { key: "potential", label: "Pot", value: (p) => p.potential }, { key: "archetype", label: "Archetype", value: (p) => p.archetype },
+      { key: "pot_rank", label: "Pot", value: (p) => p.potential }, { key: "archetype", label: "Archetype", value: (p) => p.archetype },
       { key: "salary", label: "Asking", num: true, value: (p) => money(p.salary) }, { key: "years", label: "Yrs", num: true, value: (p) => p.years },
       { label: "", html: (p) => `<button class="${p.fits ? "primary" : ""}" data-action="sign" data-id="${p.id}">Sign</button>` },
     ], shown, { sortable: true })}`;
@@ -490,12 +537,41 @@ function renderTrades() {
   return tradeNav() + body;
 }
 
+const POS_LIST = ["PG", "SG", "SF", "PF", "C"];
+
+/** A table of how deep each side is at each position, now and after the trade, with the short positions marked. */
+function needsPanel(a) {
+  const now = a.needs;
+  const after = trade.preview && !trade.preview.empty ? trade.preview.needs_after : null;
+  const cell = (side, pos) => {
+    const before = now[side].depth[pos];
+    if (!after) return `<td class="num ${now[side].needs.includes(pos) ? "short" : ""}">${before.toFixed(1)}</td>`;
+    const later = after[side].depth[pos];
+    return `<td class="num ${after[side].needs.includes(pos) ? "short" : ""}">${later === before ? before.toFixed(1) : `${before.toFixed(1)} → <b>${later.toFixed(1)}</b>`}</td>`;
+  };
+  const row = (side, name) => `<tr><th scope="row">${esc(name)}</th>${POS_LIST.map((pos) => cell(side, pos)).join("")}</tr>`;
+  const list = (side) => (after ? after[side] : now[side]).needs;
+  const summary = (name, side) => `${esc(name)}: ${list(side).length ? `short at ${list(side).join(", ")}` : "no needs"}`;
+  return `<section class="card needs"><h2>Positional needs${after ? " after this trade" : ""}</h2>
+    <div class="table-wrap"><table><thead><tr><th></th>${POS_LIST.map((pos) => `<th class="num">${pos}</th>`).join("")}</tr></thead><tbody>${row("you", "You")}${row("them", a.team.name)}</tbody></table></div>
+    <p class="muted small">Depth by position: a main-position player counts 1, a second-position player counts half. Under 2 is a need (shaded). ${summary("You", "you")}. ${summary(a.team.name, "them")}.</p></section>`;
+}
+
+/** Marks a player who plays a position the other side is short at. */
+function fillsNeed(p, needs) {
+  const mine = p.position.split("/");
+  return mine.some((pos) => needs.includes(pos));
+}
+
 function assetTable(side, kind, data, selected) {
   const rows = data.players;
+  // a player you send fills a need on their team, and a player you receive fills a need on yours
+  const otherNeeds = trade.assets.needs[side === "give" ? "them" : "you"].needs;
+  const needTitle = side === "give" ? "Fills a position this team is short at" : "Fills a position you are short at";
   const players = table([
     { label: "", html: (p) => `<input type="checkbox" aria-label="Include ${esc(p.name)}" data-change="trade-toggle" data-side="${side}" data-kind="player" data-id="${p.id}" ${selected.has(p.id) ? "checked" : ""} ${p.tradeable ? "" : "disabled"}>` },
     { label: "Player", html: (p) => `${esc(p.name)}${p.tradeable ? "" : ` <span class="tag" title="${esc(p.reason)}">${esc(p.reason)}</span>`}` },
-    { label: "Pos", value: (p) => p.position }, { label: "Age", num: true, value: (p) => p.age }, { label: "OVR", num: true, value: (p) => p.ovr },
+    { label: "Pos", html: (p) => `${esc(p.position)}${fillsNeed(p, otherNeeds) ? ` <span class="tag need" title="${esc(needTitle)}">need</span>` : ""}` }, { label: "Age", num: true, value: (p) => p.age }, { label: "OVR", num: true, value: (p) => p.ovr },
     { label: "Pot", value: (p) => p.potential }, { label: "Salary", num: true, value: (p) => money(p.salary) }, { label: "Yrs", num: true, value: (p) => p.years },
     { label: "Value", num: true, value: (p) => p.value },
   ], rows, { rowClass: (p) => (p.tradeable ? "" : "expired") });
@@ -514,10 +590,13 @@ function tradeSummary() {
   const send = [...names(trade.give, a.you.players), ...pickNames(trade.givePicks, a.you.picks)];
   const get = [...names(trade.get, a.them.players), ...pickNames(trade.getPicks, a.them.picks)];
   const roster = p ? `<p class="muted small">Your roster after: ${p.your_roster_after} · ${esc(a.team.name)} after: ${p.their_roster_after}. Your payroll after: ${money(p.your_payroll_after)} · theirs: ${money(p.their_payroll_after)}.</p>` : "";
+  const after = p && !p.empty ? p.needs_after : null;
+  const short = (side) => (after[side].needs.length ? `short at ${after[side].needs.join(", ")}` : "no needs");
+  const needsLine = after ? `<p class="muted small">Positional needs after: you ${short("you")} · ${esc(a.team.name)} ${short("them")}.</p>` : "";
   return `<section class="card sticky"><h2>Your proposal</h2>
     <div class="two-col"><div><b>You send</b><div>${send.length ? send.map(esc).join(", ") : "<span class=\"muted\">nothing</span>"}</div></div>
       <div><b>You receive</b><div>${get.length ? get.map(esc).join(", ") : "<span class=\"muted\">nothing</span>"}</div></div></div>
-    ${p && !p.empty ? `<p>Value you offer: <b>${p.offered}</b> · Value you ask for: <b>${p.requested}</b></p>${roster}` : ""}
+    ${p && !p.empty ? `<p>Value you offer: <b>${p.offered}</b> · Value you ask for: <b>${p.requested}</b></p>${roster}${needsLine}` : ""}
     <div class="sim-buttons"><button class="primary" data-action="trade-submit" ${send.length + get.length ? "" : "disabled"}>Submit proposal</button><button class="ghost" data-action="trade-clear">Clear</button></div></section>`;
 }
 
@@ -528,13 +607,14 @@ function renderPropose() {
   if (!trade.teamId || !trade.assets) return `${picker}<p class="muted">Choose a team to see both rosters and draft picks. Tick the players and picks you want to send and receive. Greyed players can't be traded yet.</p>`;
   const a = trade.assets;
   return `${picker}<p class="muted">${esc(a.team.name)}: ${esc(a.team.tier)}, ${a.team.wins}-${a.team.losses}. Payroll ${money(a.team.payroll)} · ${esc(a.team.cap_text)}. "Value" is what each side counts the asset as worth.</p>
+    ${needsPanel(a)}
     ${tradeSummary()}
     <div class="two-col"><section><h2>Your assets</h2>${assetTable("give", "you", a.you, trade.give)}</section>
       <section><h2>${esc(a.team.name)}</h2>${assetTable("get", "them", a.them, trade.get)}</section></div>`;
 }
 
 function assetLine(side) {
-  const players = side.players.map((p) => `${esc(p.name)} (${esc(p.position)}, ${p.ovr} OVR, age ${p.age}, ${money(p.salary)} × ${p.years})`);
+  const players = side.players.map((p) => `${esc(p.name)} (${esc(p.position)}, ${p.ovr} OVR, ${esc(p.potential)} potential, age ${p.age}, ${money(p.salary)} × ${p.years})`);
   const picks = side.picks.map((p) => `${esc(p.label)} pick`);
   return [...players, ...picks].join("<br>") || "<span class=\"muted\">nothing</span>";
 }
@@ -584,13 +664,44 @@ async function loadTradeAssets() {
 // League: stats, history, awards, payroll
 // ---------------------------------------------------------------------------
 
-const LEAGUE_TABS = [["leaders", "Stat leaders"], ["teamstats", "Team stats"], ["race", "Award race"], ["payroll", "Payroll"], ["history", "History"], ["awards", "Awards"]];
+const LEAGUE_TABS = [["players", "All players"], ["leaders", "Stat leaders"], ["teamstats", "Team stats"], ["race", "Award race"], ["payroll", "Payroll"], ["history", "History"], ["awards", "Awards"]];
 
 function renderLeague() {
   const nav = `<div class="subtabs">${LEAGUE_TABS.map(([id, label]) => `<button class="subtab ${leagueTab === id ? "active" : ""}" data-action="league-tab" data-tab="${id}">${label}</button>`).join("")}</div>`;
   const d = cache.league;
   if (!d) return nav + `<p class="muted">Loading...</p>`;
-  return nav + { leaders: leagueLeaders, teamstats: leagueTeamStats, race: leagueRace, payroll: leaguePayroll, history: leagueHistory, awards: leagueAwards }[leagueTab](d);
+  return nav + { players: leaguePlayers, leaders: leagueLeaders, teamstats: leagueTeamStats, race: leagueRace, payroll: leaguePayroll, history: leagueHistory, awards: leagueAwards }[leagueTab](d);
+}
+
+function leaguePlayers(d) {
+  const text = playerFilter.text.trim().toLowerCase();
+  const rows = d.players.filter((p) => (!playerFilter.team || p.team === playerFilter.team) && (!playerFilter.position || p.position.split("/").includes(playerFilter.position))
+    && (playerFilter.free === "all" || (playerFilter.free === "free") === (p.team_id === null)) && (!text || p.name.toLowerCase().includes(text)));
+  const sorted = sortRows(rows);
+  const shown = sorted.slice(0, 150);
+  const opt = (value, label, current) => `<option value="${esc(value)}" ${current === value ? "selected" : ""}>${esc(label)}</option>`;
+  const teams = [opt("", "All teams", playerFilter.team)].concat(d.teams.map((t) => opt(t, t, playerFilter.team))).join("");
+  const positions = ["", "PG", "SG", "SF", "PF", "C"].map((x) => opt(x, x || "All positions", playerFilter.position)).join("");
+  const free = [["all", "Everyone"], ["teams", "On a team"], ["free", "Free agents"]].map(([v, l]) => opt(v, l, playerFilter.free)).join("");
+  return `<div class="toolbar"><label>Team <select data-change="pl-team">${teams}</select></label>
+      <label>Position <select data-change="pl-position">${positions}</select></label>
+      <label>Show <select data-change="pl-free">${free}</select></label>
+      <label>Name <input type="search" value="${esc(playerFilter.text)}" placeholder="Search" data-change="pl-text"></label>
+      <span class="muted small">${rows.length} players${rows.length > shown.length ? ` (top ${shown.length} shown, narrow the list to see the rest)` : ""}. Select a column heading to sort.</span></div>
+    ${table([
+      { key: "name", label: "Player", value: (p) => p.name },
+      { key: "team", label: "Team", value: (p) => p.team },
+      { key: "position", label: "Pos", value: (p) => p.position },
+      { key: "age", label: "Age", num: true, value: (p) => p.age },
+      { key: "ovr", label: "OVR", num: true, value: (p) => p.ovr },
+      { key: "pot_rank", label: "Pot", value: (p) => p.potential },
+      { key: "archetype", label: "Archetype", value: (p) => p.archetype },
+      { key: "salary", label: "Salary", num: true, value: (p) => money(p.salary) },
+      { key: "years", label: "Yrs", num: true, value: (p) => p.years },
+      { key: "ppg", label: "PPG", num: true, value: (p) => (p.games ? p.ppg.toFixed(1) : "-") },
+      { key: "rpg", label: "RPG", num: true, value: (p) => (p.games ? p.rpg.toFixed(1) : "-") },
+      { key: "apg", label: "APG", num: true, value: (p) => (p.games ? p.apg.toFixed(1) : "-") },
+    ], shown, { sortable: true, rowClass: (p) => (p.user ? "you" : "") })}`;
 }
 
 function leagueLeaders(d) {
@@ -670,7 +781,7 @@ function renderSeasonDetail(d) {
 }
 
 async function loadLeague() {
-  const call = { leaders: ["leaders"], teamstats: ["team_stats", statsTeam], race: ["award_race"], payroll: ["payroll"], history: ["history"], awards: ["awards"] }[leagueTab];
+  const call = { players: ["league_players"], leaders: ["leaders"], teamstats: ["team_stats", statsTeam], race: ["award_race"], payroll: ["payroll"], history: ["history"], awards: ["awards"] }[leagueTab];
   const [result, teams] = await Promise.all([run(...call), leagueTab === "teamstats" ? run("teams") : Promise.resolve(null)]);
   if (result) cache.league = result.data;
   if (teams) cache.teams = teams.data;
@@ -686,8 +797,9 @@ async function loadView() {
     const result = await run("schedule");
     if (result) cache.schedule = result.data;
   } else if (view === "roster") {
-    const [teams, roster] = await Promise.all([run("teams"), run("roster", rosterTeam)]);
+    const [teams, roster, depth] = await Promise.all([run("teams"), run("roster", rosterTeam), rosterMode === "depth" ? run("depth_chart", rosterTeam) : Promise.resolve(null)]);
     if (teams && roster) { cache.teams = teams.data; cache.roster = roster.data; }
+    if (depth) cache.depth = depth.data;
   } else if (view === "standings") {
     const result = await run("standings");
     if (result) cache.standings = result.data;
@@ -861,9 +973,10 @@ const actions = {
     render();
     await loadView();
   },
+  async "roster-mode"(el) { rosterMode = el.dataset.mode; cache.depth = null; render(true); await loadView(); },
   sort(el) {
     const key = el.dataset.key;
-    sort = { key, dir: sort.key === key ? -sort.dir : (key === "name" || key === "position" || key === "archetype" ? 1 : -1) };
+    sort = { key, dir: sort.key === key ? -sort.dir : (["name", "position", "archetype", "team"].includes(key) ? 1 : -1) };
     render(true);
   },
   async sim(el) {
@@ -1035,6 +1148,10 @@ const changes = {
   "fa-position"(el) { faFilter.position = el.value; render(true); },
   "fa-text"(el) { faFilter.text = el.value; render(true); },
   "fa-fits"(el) { faFilter.fits = el.checked; render(true); },
+  "pl-text"(el) { playerFilter.text = el.value; render(true); },
+  "pl-team"(el) { playerFilter.team = el.value; render(true); },
+  "pl-position"(el) { playerFilter.position = el.value; render(true); },
+  "pl-free"(el) { playerFilter.free = el.value; render(true); },
   async "roster-team"(el) {
     rosterTeam = el.value;
     await loadView();

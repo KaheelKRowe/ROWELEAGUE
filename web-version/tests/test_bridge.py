@@ -228,6 +228,12 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(len(d["picks"]), d["current_pick"] - 1 if not d["done"] else len(d["picks"]))
         self.assertFalse(call("draft_start")["ok"])        # can't start twice
 
+    def test_draft_status_gives_your_positional_needs(self):
+        for status in (call("draft_status")["data"], call("draft_start")["data"]):
+            needs = status["needs"]
+            self.assertEqual(set(needs["depth"]), {"PG", "SG", "SF", "PF", "C"})
+            self.assertEqual(needs["needs"], [pos for pos, d in needs["depth"].items() if d < 2])
+
     def test_picking_a_prospect_signs_him_and_moves_on(self):
         d = call("draft_start")["data"]
         self.assertTrue(d["your_turn"])
@@ -422,8 +428,8 @@ class TradeTests(unittest.TestCase):
 
     def test_preview_adds_up_both_sides(self):
         data = self.assets()
-        mine = data["you"]["players"][0]
-        theirs = data["them"]["players"][0]
+        mine = next(p for p in data["you"]["players"] if p["tradeable"])
+        theirs = next(p for p in data["them"]["players"] if p["tradeable"])
         p = call("trade_preview", self.other, [mine["id"]], [], [theirs["id"]], [])["data"]
         self.assertAlmostEqual(p["offered"], mine["value"], delta=0.2)
         self.assertAlmostEqual(p["requested"], theirs["value"], delta=0.2)
@@ -513,6 +519,12 @@ class OfferTests(unittest.TestCase):
         self.assertTrue(row["they_want"]["players"] or row["they_want"]["picks"])
         self.assertIn("tier", row)
 
+    def test_offered_players_carry_their_potential(self):
+        self.get_offer()
+        for row in call("offers")["data"]:
+            for p in row["they_send"]["players"] + row["they_want"]["players"]:
+                self.assertIn(p["potential"], ("S", "A", "B", "C", "D"))
+
     def test_declining_removes_the_offer(self):
         s = self.get_offer()
         r = call("offer_respond", 0, False)["data"]
@@ -530,6 +542,72 @@ class OfferTests(unittest.TestCase):
             for p in offer["they_send"]["players"]:
                 self.assertIn(p["id"], ids)
         self.assertNotIn(offer["team"], [o["team"] for o in call("offers")["data"] if o["date"] == offer["date"] and o["they_want"] == offer["they_want"]])
+
+
+class DepthAndPlayersTests(unittest.TestCase):
+    def setUp(self):
+        start(seed=12)
+        call("sim", "month")
+        call("sim", "month")
+        self.other = next(t for t in call("teams")["data"] if not t["user"])["id"]
+
+    def test_depth_chart_has_every_position_and_adds_up_to_48_minutes(self):
+        data = call("depth_chart")["data"]
+        self.assertEqual([p["position"] for p in data["positions"]], ["PG", "SG", "SF", "PF", "C"])
+        for entry in data["positions"]:
+            if entry["players"]:
+                self.assertAlmostEqual(sum(p["minutes"] for p in entry["players"]), 48, delta=2.5)
+                self.assertEqual(entry["players"][0]["role"], "Starter")
+        self.assertTrue(data["team"]["is_user"])
+
+    def test_depth_chart_works_for_another_team_and_flags_needs(self):
+        data = call("depth_chart", self.other)["data"]
+        self.assertFalse(data["team"]["is_user"])
+        for entry in data["positions"]:
+            self.assertEqual(entry["need"], entry["position"] in data["needs"])
+        self.assertFalse(call("depth_chart", "nobody")["ok"])
+
+    def test_depth_chart_does_not_change_minutes(self):
+        before = {p.player_id: p.minutes for p in RLweb.league.user_team.roster}
+        call("depth_chart")
+        self.assertEqual(before, {p.player_id: p.minutes for p in RLweb.league.user_team.roster})
+
+    def test_league_players_lists_everyone_with_a_team(self):
+        game = RLweb.league
+        data = call("league_players")["data"]
+        self.assertEqual(len(data["players"]), sum(t.roster_count() for t in game.teams) + len(game.free_agents))
+        self.assertEqual(len(data["teams"]), len(game.teams))
+        free = [p for p in data["players"] if p["team_id"] is None]
+        self.assertEqual(len(free), len(game.free_agents))
+        self.assertTrue(all(p["team"] == "Free agent" for p in free))
+        self.assertEqual(sum(1 for p in data["players"] if p["user"]), game.user_team.roster_count())
+        self.assertTrue(all(0 <= p["pot_rank"] <= 4 for p in data["players"]))
+
+    def test_potential_rank_follows_the_grade(self):
+        rows = call("league_players")["data"]["players"]
+        order = {"D": 0, "C": 1, "B": 2, "A": 3, "S": 4}
+        self.assertTrue(all(order[p["potential"]] == p["pot_rank"] for p in rows))
+        self.assertTrue(all("pot_rank" in p for p in call("roster")["data"]["players"]))
+
+    def test_trade_assets_include_needs_for_both_teams(self):
+        needs = call("trade_assets", self.other)["data"]["needs"]
+        for side in ("you", "them"):
+            self.assertEqual(set(needs[side]["depth"]), {"PG", "SG", "SF", "PF", "C"})
+            self.assertEqual(needs[side]["needs"], [pos for pos, d in needs[side]["depth"].items() if d < 2])
+
+    def test_trade_preview_shows_depth_after_the_trade(self):
+        data = call("trade_assets", self.other)["data"]
+        mine = next(p for p in data["you"]["players"] if p["tradeable"])
+        theirs = next(p for p in data["them"]["players"] if p["tradeable"])
+        before = data["needs"]
+        after = call("trade_preview", self.other, [mine["id"]], [], [theirs["id"]], [])["data"]["needs_after"]
+        self.assertEqual(set(after["you"]["depth"]), {"PG", "SG", "SF", "PF", "C"})
+        player_out = RLweb.league.user_team.roster
+        expected = sum(before["you"]["depth"].values()) - sum(1.0 if mine["position"].split("/")[0] == pos else 0.5 for pos in mine["position"].split("/")) \
+            + sum(1.0 if theirs["position"].split("/")[0] == pos else 0.5 for pos in theirs["position"].split("/"))
+        self.assertAlmostEqual(sum(after["you"]["depth"].values()), expected)
+        self.assertTrue(player_out)   # the preview didn't move anyone
+        self.assertEqual(len(RLweb.league.user_team.roster), len(player_out))
 
 
 class BracketDetailTests(unittest.TestCase):

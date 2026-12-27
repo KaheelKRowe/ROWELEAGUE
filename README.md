@@ -25,7 +25,8 @@ Both run the same game code. The terminal version is plain Python with no depend
 - **Playoffs:** 7 seeds per conference with a clickable bracket. You can open any series to see its games and box scores.
 - **Money:** a $140M soft cap, a $165M luxury tax line, salary matching in trades, and a roster of 10 to 15 players.
 - **Contracts:** players decide whether to sign based on your team's chances to win, their role and the money. A player who says no tells you what it would take, if anything.
-- **Trades:** players and draft picks. CPU teams value deals by their own situation (rebuilding, contender and so on), protect their best young players, and send you offers.
+- **Rosters:** a depth chart for any team shows who plays each position and for how many minutes. A League tab lists every player in the league, free agents included, with filters and sorting.
+- **Trades:** players and draft picks, with each side's positional needs shown before and after the deal. CPU teams value deals by their own situation (rebuilding, contender and so on), protect their best young players, and send you offers.
 - **Draft:** a lottery, two rounds, and your own picks. Pick a prospect or auto-pick.
 - **Free agency:** day by day, with CPU teams signing players alongside you.
 - **History:** season summaries, awards, All-League teams, stat leaders and payroll.
@@ -52,7 +53,7 @@ More detail is in [`web-version/README.md`](web-version/README.md) and [`termina
 
 ## How it is checked
 
-- 168 unit tests for the game engine (`terminal-version/RLtesting.py`) and 54 tests for the layer between the engine and the web page (`web-version/tests/`). The random number generator is seeded, so a failure can be repeated.
+- 171 unit tests for the game engine (`terminal-version/RLtesting.py`) and 62 tests for the layer between the engine and the web page (`web-version/tests/`). The random number generator is seeded, so a failure can be repeated.
 - Headless simulations of many seasons to check balance: league strength, how many different teams win titles, payrolls and the size of the free agent pool. These found real problems, such as superstars being too cheap to trade for and the free agent pool growing without limit, and both were fixed.
 - The web version was run end to end in a headless browser: a full season, playoffs, draft, contracts, free agency and trades.
 

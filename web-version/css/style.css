@@ -148,3 +148,14 @@ ul.plain li { padding: .2rem 0; border-bottom: 1px solid var(--line); }
   .sim-buttons button { flex: 1 1 100%; }
   .overlay { padding: .4rem; }
 }
+
+/* depth chart, positional needs, player list */
+.depth-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 1rem; align-items: start; margin-bottom: 1rem; }
+.depth h3 { margin-top: 0; }
+.depth.need { border-color: var(--warn-line); }
+td.short { background: var(--warn); }
+.tag.need { background: var(--warn); border-color: var(--warn-line); }
+.needs table { width: auto; }
+.needs .num { padding-left: 1.2rem; }
+.depth .table-wrap { overflow-x: auto; }
+.needs th[scope="row"] { text-align: left; font-weight: 600; padding-right: 1rem; }

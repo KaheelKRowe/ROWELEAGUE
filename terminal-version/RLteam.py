@@ -126,11 +126,29 @@ class Team:
     
     # How many players a team has at a position: a primary position counts 1, a secondary position counts half
     def depth_at(self, pos):
-        return sum(1.0 if p.position == pos else 0.5 for p in self.roster if p.position == pos or p.secondary_position == pos)
+        return Team.depth_of(self.roster, pos)
+
+    # The same count for any list of players, so a trade can be checked before it happens
+    @staticmethod
+    def depth_of(players, pos):
+        return sum(1.0 if p.position == pos else 0.5 for p in players if p.position == pos or p.secondary_position == pos)
 
     # Determines the positional needs for a team: positions where it has less than two players' worth of depth
     def get_positional_needs(self):
         return [pos for pos in POSITIONS if self.depth_at(pos) < 2]
+
+    # The depth chart: for each position, who plays there and how many of the 48 minutes they get, best first.
+    # Uses the same minutes split as assign_minutes, so what is shown is what the simulation uses. Nothing is changed.
+    # Each entry is (player, minutes at the position, his rating there, whether it is his own position).
+    def depth_chart(self):
+        alloc = self._allocate_minutes()
+        chart = {}
+        for pos in POSITIONS:
+            entries = [(p, minutes, p.overall if p.position == pos else p.overall_at(pos), p.position == pos)
+                       for p, minutes in alloc[pos].items() if minutes >= 0.5]
+            entries.sort(key=lambda e: (-e[1], -e[2]))
+            chart[pos] = entries
+        return chart
 
     # Splits the game's minutes (48 at each of the five positions) between the players.
     #  1. Each position's 48 minutes go to the players who play it, by how good they are there. A secondary position counts for less
@@ -141,7 +159,16 @@ class Team:
         players = list(self.roster)
         if not players:
             return
+        alloc = self._allocate_minutes()
+        for p in players:
+            p.minutes = round(sum(alloc[pos].get(p, 0.0) for pos in POSITIONS))
+
+    # The split described above, as {position: {player: minutes}}. It doesn't change any player.
+    def _allocate_minutes(self):
+        players = list(self.roster)
         alloc = {pos: {} for pos in POSITIONS}   # position -> {player: minutes}
+        if not players:
+            return alloc
 
         def weight(player, pos):
             if player.position == pos:
@@ -195,5 +222,4 @@ class Team:
                     if missing < 0.5 or not free:
                         break
 
-        for p in players:
-            p.minutes = round(totals(p))
+        return alloc
