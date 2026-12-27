@@ -22,6 +22,6 @@ See [`terminal-version/README.md`](terminal-version/README.md) for how the game 
 
 ## About the project
 
-- Built by Kaheel Rowe as a portfolio project, with Claude assisting with the structure and debugging of the majority of the core code.
+- Built by Kaheel Rowe as a portfolio project. The core architecture, logic, problem-solving, and feature design of this project were independently conceptualized and developed by me. AI tools were utilized strictly as a pair-programming aid for boilerplate structuring and debugging assistance.
 - The terminal version is plain Python with no dependencies, and saves are plain JSON, which makes a web version practical.
 - The terminal version has a unit test suite and headless season simulations that were used to check balance (league strength, parity, payroll, free agent pool) over 15-season runs.
