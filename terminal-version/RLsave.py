@@ -148,18 +148,39 @@ def save_path(name, folder=SAVE_FOLDER):
     return os.path.join(folder, clean + SAVE_EXTENSION)
 
 
+def dumps(league):
+    """The save as bytes: gzip-compressed text, a summary line and then the game itself. The web version stores these bytes in the browser."""
+    header = {"format": SAVE_FORMAT, "version": SAVE_VERSION, "summary": describe(league)}
+    text = json.dumps(header) + "\n" + json.dumps(encode(league), separators=(",", ":"))
+    return gzip.compress(text.encode("utf-8"), compresslevel=6)
+
+
+def loads(blob):
+    """Reads save bytes (see dumps) and returns the League."""
+    try:
+        text = gzip.decompress(blob).decode("utf-8")
+        header_line, _, body = text.partition("\n")
+        header = json.loads(header_line)
+        if header.get("format") != SAVE_FORMAT:
+            raise SaveError("That file isn't a Rowe League save.")
+        if header.get("version", 0) > SAVE_VERSION:
+            raise SaveError("That save was made by a newer version of the game.")
+        data = json.loads(body)
+    except (OSError, EOFError, ValueError) as error:
+        raise SaveError(f"Couldn't read the save file ({error}).") from error
+    return decode(data)
+
+
 def save_game(league, path):
     """Writes the league to `path` (a .rlsave file). The first line holds a summary, the second the game itself."""
-    header = {"format": SAVE_FORMAT, "version": SAVE_VERSION, "summary": describe(league)}
-    body = encode(league)
     folder = os.path.dirname(path)
     if folder:
         os.makedirs(folder, exist_ok=True)
     temporary = path + ".tmp"
     try:
-        with gzip.open(temporary, "wt", encoding="utf-8", compresslevel=6) as handle:
-            handle.write(json.dumps(header) + "\n")
-            handle.write(json.dumps(body, separators=(",", ":")))
+        blob = dumps(league)
+        with open(temporary, "wb") as handle:
+            handle.write(blob)
         os.replace(temporary, path)   # the old save is only replaced once the new one is completely written
     except OSError as error:
         raise SaveError(f"Couldn't write the save file ({error}).") from error
@@ -181,18 +202,13 @@ def read_header(path):
 def load_game(path):
     """Reads a save file and returns the League."""
     try:
-        with gzip.open(path, "rt", encoding="utf-8") as handle:
-            header = json.loads(handle.readline())
-            if header.get("format") != SAVE_FORMAT:
-                raise SaveError("That file isn't a Rowe League save.")
-            if header.get("version", 0) > SAVE_VERSION:
-                raise SaveError("That save was made by a newer version of the game.")
-            data = json.loads(handle.read())
+        with open(path, "rb") as handle:
+            blob = handle.read()
     except FileNotFoundError as error:
         raise SaveError("That save file doesn't exist.") from error
-    except (OSError, EOFError, ValueError) as error:
+    except OSError as error:
         raise SaveError(f"Couldn't read the save file ({error}).") from error
-    return decode(data)
+    return loads(blob)
 
 
 def delete_save(path):

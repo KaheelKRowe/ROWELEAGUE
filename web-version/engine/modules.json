@@ -1,0 +1,20 @@
+[
+ "RLarchetypes.py",
+ "RLawards.py",
+ "RLcalendar.py",
+ "RLcontracts.py",
+ "RLdata.py",
+ "RLdifficulty.py",
+ "RLdraft.py",
+ "RLgame.py",
+ "RLleague.py",
+ "RLpicks.py",
+ "RLplayer.py",
+ "RLplayoffs.py",
+ "RLsave.py",
+ "RLschedule.py",
+ "RLstats.py",
+ "RLteam.py",
+ "RLtrades.py",
+ "RLui.py"
+]

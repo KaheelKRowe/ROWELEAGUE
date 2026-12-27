@@ -7,7 +7,7 @@ This repository holds both versions of the project.
 | Version | Folder | Status |
 |---|---|---|
 | Terminal (Python) | [`terminal-version/`](terminal-version/) | Complete and playable |
-| Web | [`web-version/`](web-version/) | Planned, not started |
+| Web | [`web-version/`](web-version/) | In progress: new game, season sim, roster, standings, schedule, saves |
 
 ## Try the terminal version
 
