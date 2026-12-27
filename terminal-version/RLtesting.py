@@ -1408,6 +1408,79 @@ class MainMenuTests(unittest.TestCase):
         self.assertNotIn("Trade Deadline", "".join(lines))
 
 
+class TradeDeadlineSimTests(unittest.TestCase):
+    def setUp(self):
+        self.league = make_league(7)
+        self.deadline = self.league.calendar.trade_deadline
+
+    def test_sim_to_the_deadline_stops_the_day_before_with_trading_still_open(self):
+        quiet(self.league.sim_regular_season, "deadline")
+        self.assertEqual(self.league.calendar.phase, "Regular Season")
+        self.assertEqual(self.league.calendar.current_date, self.deadline - timedelta(days=1))
+        self.assertEqual(self.league.days_to_deadline(), 1)
+        self.assertTrue(T.is_trading_open(self.league))
+
+    def test_sim_to_the_deadline_does_nothing_on_the_last_day(self):
+        quiet(self.league.sim_regular_season, "deadline")
+        date_before = self.league.calendar.current_date
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.league.sim_regular_season("deadline")
+        self.assertEqual(self.league.calendar.current_date, date_before)
+        self.assertIn("last day", out.getvalue())
+
+    def test_the_next_day_passes_the_deadline(self):
+        quiet(self.league.sim_regular_season, "deadline")
+        quiet(self.league.sim_regular_season, "game")
+        self.assertEqual(self.league.calendar.phase, "Trade Deadline")
+        self.assertIsNone(self.league.days_to_deadline())
+
+    def test_which_sims_would_cross_the_deadline(self):
+        league = self.league
+        self.assertFalse(league.sim_crosses_deadline("week"))
+        self.assertFalse(league.sim_crosses_deadline("month"))
+        league.calendar.current_date = self.deadline - timedelta(days=5)
+        self.assertTrue(league.sim_crosses_deadline("week"))
+        self.assertTrue(league.sim_crosses_deadline("month"))
+        league.calendar.current_date = self.deadline - timedelta(days=20)
+        self.assertFalse(league.sim_crosses_deadline("week"))
+        self.assertTrue(league.sim_crosses_deadline("month"))
+        for mode in ("deadline", "season"):
+            self.assertFalse(league.sim_crosses_deadline(mode))
+        league.calendar.phase = "Trade Deadline"
+        self.assertFalse(league.sim_crosses_deadline("month"))
+
+    def run_menu(self, answers):
+        feed = iter(answers)
+        out = io.StringIO()
+        with mock.patch("builtins.input", lambda prompt="": next(feed)), contextlib.redirect_stdout(out):
+            RLui.simulate_menu(self.league)
+        return out.getvalue()
+
+    def test_the_menu_warns_before_a_sim_that_passes_the_deadline(self):
+        while self.league.days_to_deadline() > 3:
+            self.league.advance_day(False)
+        text = self.run_menu(["2", "c", "6"])           # Sim 1 Week, then cancel, then Back
+        self.assertIn("pass the trade deadline", text)
+        self.assertEqual(self.league.calendar.phase, "Regular Season")
+        self.assertEqual(self.league.days_to_deadline(), 3)
+        self.run_menu(["2", "y", "5"])                  # accept the stop on the last day before (the deadline option is gone afterwards, so Back is 5)
+        self.assertEqual(self.league.days_to_deadline(), 1)
+        self.assertEqual(self.league.calendar.phase, "Regular Season")
+        self.run_menu(["2", "y", "5"])                  # on the last day: confirm passing it
+        self.assertEqual(self.league.calendar.phase, "Trade Deadline")
+
+    def test_the_crossing_check_agrees_with_what_the_sim_does(self):
+        for mode in ("game", "week", "month"):
+            for start in (30, 12, 6, 3, 2, 1):
+                league = make_league(7)
+                while league.days_to_deadline() > start:
+                    league.advance_day(False)
+                expected = league.sim_crosses_deadline(mode)
+                quiet(league.sim_regular_season, mode)
+                self.assertEqual(league.calendar.phase == "Trade Deadline", expected, (mode, start))
+
+
 class OfferExpiryTests(unittest.TestCase):
     def test_an_offer_expires_when_a_player_in_it_has_an_expired_contract(self):
         league = make_league(2)

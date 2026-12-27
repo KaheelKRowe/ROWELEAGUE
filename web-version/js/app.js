@@ -113,15 +113,16 @@ function render(keepScroll = false) {
   if (question) app.querySelector("[data-action=answer-yes]")?.focus();
 }
 
-/** Asks a yes/no question in a dialog on the page (not the browser's pop-up). Resolves true for OK and false for Cancel. */
-function ask(message, { title = "Are you sure?", ok = "OK", danger = false } = {}) {
+/** Asks a yes/no question in a dialog on the page (not the browser's pop-up). Resolves true for OK and false for Cancel.
+ *  With an alt button there is a third answer: it resolves "alt". */
+function ask(message, { title = "Are you sure?", ok = "OK", danger = false, alt = "" } = {}) {
   return new Promise((resolve) => {
-    question = { title, message, ok, danger, resolve };
+    question = { title, message, ok, danger, alt, resolve };
     render(true);
   });
 }
 
-function answer(yes) {
+function answer(yes) {  // true, false or "alt"
   const q = question;
   question = null;
   render(true);
@@ -133,7 +134,7 @@ function questionHtml() {
   const q = question;
   return `<div class="overlay confirm-overlay"><div class="dialog narrow-dialog" role="alertdialog" aria-modal="true" aria-labelledby="ask-title" aria-describedby="ask-text">
     <h2 id="ask-title">${esc(q.title)}</h2><p id="ask-text">${esc(q.message)}</p>
-    <div class="sim-buttons"><button class="${q.danger ? "danger" : "primary"}" data-action="answer-yes">${esc(q.ok)}</button><button data-action="answer-no">Cancel</button></div></div></div>`;
+    <div class="sim-buttons"><button class="${q.danger ? "danger" : "primary"}" data-action="answer-yes">${esc(q.ok)}</button>${q.alt ? `<button data-action="answer-alt">${esc(q.alt)}</button>` : ""}<button class="ghost" data-action="answer-no">Cancel</button></div></div></div>`;
 }
 
 function table(columns, rows, { sortable = false, rowClass = () => "", wrap = false } = {}) {
@@ -265,7 +266,7 @@ function renderDashboard() {
         <button class="primary" data-action="sim" data-mode="game">Sim to your next game</button>
         <button data-action="sim" data-mode="week">Sim 1 week</button>
         <button data-action="sim" data-mode="month">Sim 30 days</button>
-        ${game.can_sim_to_deadline ? `<button data-action="sim" data-mode="deadline">Sim to the trade deadline</button>` : ""}
+        ${game.can_sim_to_deadline ? `<button data-action="sim" data-mode="deadline">Sim to the day before the trade deadline</button>` : ""}
         <button data-action="sim" data-mode="season">Sim the rest of the regular season</button></div>`
     : `<p>${esc(offseasonText())}</p>
        <div class="sim-buttons"><button class="primary" data-action="view" data-view="phase">Go to ${esc(PHASE_TABS[game.phase])}</button>
@@ -1041,7 +1042,20 @@ const actions = {
     render(true);
   },
   async sim(el) {
-    const mode = el.dataset.mode;
+    let mode = el.dataset.mode;
+    if (["game", "week", "month"].includes(mode) && game.phase === "Regular Season") {
+      // a sim that would pass the trade deadline is stopped here, so the deadline can't be missed by accident
+      const check = await run("sim_check", mode);
+      if (!check) return;
+      if (check.data.crosses) {
+        const d = check.data;
+        const answer = d.last_day
+          ? await ask(`Today is the last day to make trades. Simulating now passes the trade deadline (${d.deadline}), and trading stays closed until the next draft.`, { title: "Pass the trade deadline?", ok: "Sim past the deadline", danger: true })
+          : await ask(`This simulation would pass the trade deadline (${d.deadline}), and trading stays closed until the next draft. You can stop on the last day before it to finish your trades and roster moves.`, { title: "This sim passes the trade deadline", ok: "Sim to the last day before it", alt: "Sim past the deadline" });
+        if (answer === false) return;
+        if (answer === true && !d.last_day) mode = "deadline";
+      }
+    }
     if (mode === "season" && !(await ask("The game plays every remaining regular season game.", { title: "Simulate the rest of the season?", ok: "Simulate" }))) return;
     const result = await working("Simulating...", () => run("sim", mode));
     if (result) await applyState(result.data, result.log);
@@ -1167,6 +1181,7 @@ const actions = {
   },
   "answer-yes"() { answer(true); },
   "answer-no"() { answer(false); },
+  "answer-alt"() { answer("alt"); },
   "close-modal"(el, event) {
     if (event && event.target.closest("[data-stop]") && !event.target.closest("[data-action='close-modal']")) return;
     modal = "";

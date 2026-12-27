@@ -772,8 +772,8 @@ def simulate_menu(league):
     while league.calendar.phase in ("Regular Season", "Trade Deadline"):
         title(f"Simulate | {league.calendar.current_date.strftime('%b %d')} | Your record: {league.user_team.wins}-{league.user_team.losses}")
         options = [("Sim to Your Next Game", "game"), ("Sim 1 Week", "week"), ("Sim 30 Days", "month")]
-        if league.calendar.phase == "Regular Season":
-            options.append(("Sim to the Trade Deadline", "deadline"))
+        if league.calendar.phase == "Regular Season" and league.days_to_deadline() > 1:
+            options.append(("Sim to the Last Day Before the Trade Deadline", "deadline"))
         options.append(("Sim the Rest of the Regular Season", "season"))
         for i, (label, _) in enumerate(options, start=1):
             print(f"{i}. {label}")
@@ -785,6 +785,17 @@ def simulate_menu(league):
             label, mode = options[int(choice) - 1]
             if mode == "season" and input("\nSimulate the rest of the regular season? (y/n): ").lower() != 'y':
                 continue
+            if league.sim_crosses_deadline(mode):
+                deadline = league.calendar.trade_deadline.strftime("%B %d")
+                print(f"\nThis simulation would pass the trade deadline ({deadline}). Trading closes until the next Draft.")
+                if league.days_to_deadline() > 1:
+                    answer = input("Sim to the last day before the deadline instead? (y = yes, n = sim past it anyway, c = cancel): ").lower()
+                    if answer == "c":
+                        continue
+                    if answer == "y":
+                        mode = "deadline"
+                elif input("Today is the last day to trade. Sim past the deadline? (y/n): ").lower() != "y":
+                    continue
             league.sim_regular_season(mode)
         else:
             print("Invalid choice. Please enter a valid choice")

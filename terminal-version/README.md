@@ -28,7 +28,7 @@ The game is driven by a calendar. Each phase has its own main-menu action.
 
 | Phase | What happens |
 |---|---|
-| Regular Season | 60 games per team on a dated schedule. Sim to your next game, a week, 30 days, the trade deadline or the end of the season. |
+| Regular Season | 60 games per team on a dated schedule. Sim to your next game, a week, 30 days, the last day before the trade deadline or the end of the season. A sim that would pass the deadline asks first, so it can't be missed by accident. |
 | Trade Deadline | Trading closes. |
 | Playoffs | 7 seeds per conference, a day-by-day bracket, sim by game, round or all at once. |
 | Draft | Lottery, two rounds, then you decide on every player whose contract has run out. |

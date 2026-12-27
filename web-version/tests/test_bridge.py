@@ -134,9 +134,33 @@ class PlayingTests(unittest.TestCase):
         s = call("sim", "month")["data"]
         self.assertGreater(s["team"]["wins"] + s["team"]["losses"], 5)
         s = call("sim", "deadline")["data"]
-        self.assertEqual(s["phase"], "Trade Deadline")
+        self.assertEqual(s["phase"], "Regular Season")          # stops the day before, with trading still open
+        self.assertEqual(s["days_to_deadline"], 1)
+        self.assertTrue(s["trading_open"])
+        self.assertFalse(s["can_sim_to_deadline"])
+        self.assertTrue(any("last day" in b for b in s["banners"]))
+        again = call("sim", "deadline")
+        self.assertTrue(again["ok"])
+        self.assertEqual(again["data"]["iso_date"], s["iso_date"])   # nothing to do on the last day
+        self.assertTrue(any("last day" in line for line in again["log"]))
+        self.assertEqual(call("sim", "game")["data"]["phase"], "Trade Deadline")
         self.assertFalse(call("sim", "deadline")["ok"])
         self.assertFalse(call("sim", "forever")["ok"])
+
+    def test_sim_check_says_when_a_sim_would_pass_the_deadline(self):
+        far = call("sim_check", "week")["data"]
+        self.assertFalse(far["crosses"])
+        self.assertGreater(far["days_to_deadline"], 30)
+        self.assertEqual(far["deadline"], RLweb.league.calendar.trade_deadline.strftime("%B %d"))
+        self.assertTrue(call("sim_check", "month")["ok"])
+        call("sim", "deadline")
+        check = call("sim_check", "week")["data"]
+        self.assertTrue(check["crosses"] and check["last_day"])
+        self.assertFalse(call("sim_check", "deadline")["data"]["crosses"])
+        self.assertFalse(call("sim_check", "forever")["ok"])
+        call("sim", "week")
+        self.assertFalse(call("sim_check", "week")["data"]["crosses"])     # already past it
+        self.assertIsNone(call("state")["data"]["days_to_deadline"])
 
     def test_simming_the_season_and_the_quick_offseason_roll_into_the_next_season(self):
         s = call("sim", "season")["data"]

@@ -101,6 +101,11 @@ def state():
         banners.append(notice)
     if cal.phase in ("Draft", "Free Agency") and team.roster_count() < MIN_ROSTER:
         banners.append(f"Roster: {team.roster_count()} players. You need at least {MIN_ROSTER} before the season starts.")
+    days_left = game.days_to_deadline()
+    if days_left is not None and days_left <= 1:
+        banners.append(f"Today is the last day to make trades. The trade deadline is {cal.trade_deadline.strftime('%B %d')}, and the next day passes it.")
+    elif days_left is not None and days_left <= 7:
+        banners.append(f"The trade deadline is in {days_left} days ({cal.trade_deadline.strftime('%B %d')}). Trading closes until the next draft.")
     games = game.get_team_schedule(team)
     game.expire_offers()
     return {
@@ -115,7 +120,9 @@ def state():
         "next": RLui.next_milestone(game),
         "action": RLui.phase_action(game)[0],
         "can_sim": cal.phase in ("Regular Season", "Trade Deadline"),
-        "can_sim_to_deadline": cal.phase == "Regular Season",
+        "can_sim_to_deadline": cal.phase == "Regular Season" and game.days_to_deadline() > 1,
+        "days_to_deadline": game.days_to_deadline(),
+        "deadline": cal.trade_deadline.strftime("%B %d"),
         "games_left": sum(1 for g in games if g.winner is None),
         "payroll": team.total_payroll(),
         "cap": team.salary_cap,
@@ -310,6 +317,16 @@ def sim(mode):
         raise ApiError("The trade deadline has already passed.")
     game.sim_regular_season(mode)
     return state()
+
+
+def sim_check(mode):
+    """Whether a simulation of this length would pass the trade deadline, and how many days are left before it."""
+    game = _need_game()
+    if mode not in SIM_MODES:
+        raise ApiError("Unknown simulation length.")
+    days = game.days_to_deadline()
+    return {"crosses": game.sim_crosses_deadline(mode), "days_to_deadline": days, "last_day": days is not None and days <= 1,
+            "deadline": game.calendar.trade_deadline.strftime("%B %d")}
 
 
 def _auto_input(prompt=""):
@@ -1024,7 +1041,7 @@ def save_summary(data):
 # The one door the page uses
 # ---------------------------------------------------------------------------
 
-API = {fn.__name__: fn for fn in (set_stop_on_offers, new_league, choose_team, state, teams, roster, standings, schedule, box_score, sim,
+API = {fn.__name__: fn for fn in (sim_check, set_stop_on_offers, new_league, choose_team, state, teams, roster, standings, schedule, box_score, sim,
                                   quick_offseason, playoffs, sim_playoffs, finish_playoffs, draft_status, draft_start, draft_pick,
                                   draft_auto, draft_pass, release_player, contracts, contract_offer, contract_ask, contract_release,
                                   open_free_agency, free_agents, sign_free_agent, fa_advance, export_save, import_save, save_summary, series_games, series_box,

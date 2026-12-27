@@ -250,14 +250,36 @@ class League:
         games = [g for day in sorted(self.schedule) for g in self.schedule[day] if g.involves(team)]
         return games
 
+    # Days until the day that closes trading (the phase changes to Trade Deadline when the date reaches it).
+    # None once the deadline has passed. 1 means today is the last day to make trades.
+    def days_to_deadline(self):
+        if self.calendar.phase != "Regular Season":
+            return None
+        return (self.calendar.trade_deadline - self.calendar.current_date).days
+
+    # Whether a simulation of this length would carry the game past the trade deadline.
+    def sim_crosses_deadline(self, mode):
+        days = self.days_to_deadline()
+        if days is None or mode not in ("game", "week", "month"):
+            return False
+        if mode != "game":
+            return {"week": 7, "month": 30}[mode] >= days
+        upcoming = [g.date for g in self.get_team_schedule(self.user_team) if g.winner is None] if self.user_team else []
+        if not upcoming:
+            return True   # no game to stop at: the simulation runs on past the deadline
+        return (min(upcoming) - self.calendar.current_date).days + 1 >= days
+
     # Simulates part of the regular season. mode: "game" (until the user's team plays), "week", "month" (30 days),
-    # "deadline" (until the trade deadline), "season" (the rest of the regular season).
+    # "deadline" (to the last day before the trade deadline, so there is still time to trade), "season" (the rest of the regular season).
     def sim_regular_season(self, mode="season"):
         if self.calendar.phase not in ("Regular Season", "Trade Deadline"):
             print(f"\nThe regular season is over. Current phase: {self.calendar.phase}")
             return
         if mode == "deadline" and self.calendar.phase != "Regular Season":
             print("\nThe trade deadline has already passed.")
+            return
+        if mode == "deadline" and self.days_to_deadline() <= 1:
+            print("\nIt is already the last day before the trade deadline. The next day passes it.")
             return
 
         user = self.user_team
@@ -268,7 +290,7 @@ class League:
         user_games = []
 
         while self.calendar.phase in ("Regular Season", "Trade Deadline"):
-            if mode == "deadline" and self.calendar.phase != "Regular Season":
+            if mode == "deadline" and (self.calendar.phase != "Regular Season" or self.days_to_deadline() <= 1):
                 break
             played = self.advance_day()
             days += 1
@@ -300,6 +322,8 @@ class League:
             print(f"  {new_trades} trade{'s' if new_trades != 1 else ''} happened around the league (View > Trade Log).")
         if self.pending_offers:
             print(f"  You have {len(self.pending_offers)} trade offer{'s' if len(self.pending_offers) != 1 else ''} waiting.")
+        if mode == "deadline" and self.calendar.phase == "Regular Season" and self.days_to_deadline() <= 1:
+            print("  This is the last day before the trade deadline. Make your trades now: the next day closes trading until the next Draft.")
         if phase_at_start == "Regular Season" and self.calendar.phase == "Trade Deadline":
             print("  The trade deadline has passed. Trading is closed until the next Draft.")
         if self.calendar.phase == "Playoffs":
