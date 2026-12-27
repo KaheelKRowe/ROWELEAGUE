@@ -59,4 +59,5 @@ More detail is in [`web-version/README.md`](web-version/README.md) and [`termina
 
 ## How it was built
 
-I designed the game and decided what went into it: the cap and tax rules, how players decide on contracts, how difficulty works, and what to cut (injuries and team budgets). Claude (Anthropic) wrote the code and explained it as we went. The code is organised into small modules (schedule, game engine, playoffs, draft, contracts, trades, awards, saving) so each part can be read and tested on its own.
+- The core architecture, logic, problem-solving, and feature design of the terminal version of the project were independently conceptualized and developed by me. Claude was utilized strictly as a pair-programming aid for boilerplate structuring and debugging assistance.
+- Claude took over completely for the web conversion of the project.
