@@ -7,7 +7,7 @@ This repository holds both versions of the project.
 | Version | Folder | Status |
 |---|---|---|
 | Terminal (Python) | [`terminal-version/`](terminal-version/) | Complete and playable |
-| Web | [`web-version/`](web-version/) | In progress: new game, season sim, roster, standings, schedule, saves |
+| Web | [`web-version/`](web-version/) | In progress: full season and offseason (playoffs, draft, contracts, free agency); trades next |
 
 ## Try the terminal version
 
@@ -22,6 +22,6 @@ See [`terminal-version/README.md`](terminal-version/README.md) for how the game 
 
 ## About the project
 
-- Built by Kaheel Rowe as a portfolio project. The core architecture, logic, problem-solving, and feature design of this project were independently conceptualized and developed by me. AI tools were utilized strictly as a pair-programming aid for boilerplate structuring and debugging assistance.
+- Built by Kaheel Rowe as a portfolio project, with Claude (Anthropic) writing and explaining the code while I directed what got built.
 - The terminal version is plain Python with no dependencies, and saves are plain JSON, which makes a web version practical.
 - The terminal version has a unit test suite and headless season simulations that were used to check balance (league strength, parity, payroll, free agent pool) over 15-season runs.

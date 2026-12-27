@@ -83,3 +83,18 @@ tr.total td { font-weight: 700; border-top: 2px solid var(--line); }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
 .toast { position: fixed; bottom: 1rem; left: 50%; transform: translateX(-50%); background: var(--panel-2); border: 1px solid var(--accent); border-radius: 10px; padding: .7rem 1.2rem; z-index: 60; max-width: 90vw; }
 .toast[hidden] { display: none; }
+
+.series-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: .8rem; }
+.series { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: .6rem .8rem; }
+.series.yours { border-color: var(--accent); }
+.series-team { display: flex; justify-content: space-between; gap: .5rem; }
+.series-team.won { font-weight: 700; color: var(--win); }
+.you-text { color: var(--accent-2); }
+.contract { display: grid; grid-template-columns: 1fr auto auto auto; gap: .8rem; align-items: end; padding: .7rem 0; border-bottom: 1px solid var(--line); }
+.contract label { display: flex; flex-direction: column; gap: .2rem; font-size: .85rem; color: var(--muted); }
+.contract input { width: 7rem; }
+@media (max-width: 800px) { .contract { grid-template-columns: 1fr 1fr; } .contract-info, .contract .row-buttons { grid-column: 1 / -1; } }
+.check { display: flex; align-items: center; gap: .4rem; }
+.row-buttons.wrap { flex-wrap: wrap; margin-top: .5rem; }
+.narrow-dialog { width: min(520px, 100%); margin-top: 10vh; }
+details { margin-bottom: .8rem; }

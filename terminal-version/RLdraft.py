@@ -260,25 +260,50 @@ class Draft:
             else:
                 print("Invalid choice. Please enter a valid choice")
 
-    # Conducts the draft
-    def conduct_draft(self):
+    # ---- Step-by-step drafting. conduct_draft (terminal) and the web version both use these. ----
+
+    # Sets the draft order. Call once, before any picks.
+    def begin(self):
         self.determine_draft_order()
+
+    @property
+    def is_over(self):
+        return self.current_pick > self.total_picks
+
+    # The team whose turn it is, or None once every pick is made
+    def team_on_clock(self):
+        return None if self.is_over else self.draft_order[self.current_pick - 1]
+
+    # Makes CPU picks until it is the user's turn or the draft ends
+    def run_cpu_picks(self):
         user = self.league.user_team
-        user_picks = [i + 1 for i, t in enumerate(self.draft_order) if t == user]
-        print(f"\n{self.league.calendar.get_draft_year()} Draft")
-        print("Lottery winners (top picks): " + ", ".join(f"{i}. {t.team_name}" for i, t in enumerate(self.slots_top(), start=1)))
-        if user is not None:
-            print(f"Your pick positions: {user_picks}")
-            if user_picks and input("Show every pick as it happens? (y/n, n shows only your turn and a recap): ").lower() == 'n':
-                self.show_all = False
+        while not self.is_over and self.team_on_clock() is not user:
+            self.cpu_pick(self.team_on_clock())
 
-        for _ in range(self.total_picks):
-            team = self.draft_order[self.current_pick - 1]
-            if team == user:
-                self.user_pick()
-            else:
-                self.cpu_pick(team)
+    # The user's pick without any questions asked: sign the rookie (sign=True) or send him to free agency (sign=False).
+    # Returns "signed", "to_free_agency" or "no_room" (the pick stays on the clock; release a player and try again).
+    def take_for_user(self, player, sign=True):
+        team = self.league.user_team
+        player.salary = self.get_rookie_salary()
+        if sign and not team.add_player(player, exempt=True):
+            return "no_room"
+        player.drafted_by = team.team_name
+        if sign:
+            self.rookie_pool.remove(player)
+            player.acquired_date = self.league.calendar.current_date
+            self.league.refresh_minutes(team)
+        else:
+            self.send_to_free_agency(player)
+        self.picks_made.append((self.current_pick, team, player))
+        self.current_pick += 1
+        return "signed" if sign else "to_free_agency"
 
+    # Skips the user's pick
+    def pass_for_user(self):
+        self.current_pick += 1
+
+    # Ends the draft: unsigned rookies go to free agency and this year's picks are used up.
+    def finish(self):
         for line in self.pick_log:
             print(line)
         self.pick_log = []
@@ -288,6 +313,8 @@ class Draft:
         self.league.draft_picks = [p for p in self.league.draft_picks if p.year != year]   # this year's picks are used up
         print(f"\nDraft complete! {len(self.league.free_agents)} players available in free agency.")
 
+    # Prints the draft results, team by team
+    def print_results(self):
         print("\nDraft Results")
         for team in self.league.teams:
             rookies = [(n, r) for (n, t, r) in self.picks_made if t is team]
@@ -295,6 +322,28 @@ class Draft:
                 print(f"\n{team.team_name}")
                 for n, r in rookies:
                     print(f"  Pick {n}: {r.player_first} {r.player_last} | {r.position} | OVR: {r.overall} | Pot: {r.get_potential_grade()} | Age: {r.age} | Salary: ${r.salary:,}")
+
+    # Conducts the draft
+    def conduct_draft(self):
+        self.begin()
+        user = self.league.user_team
+        user_picks = [i + 1 for i, t in enumerate(self.draft_order) if t == user]
+        print(f"\n{self.league.calendar.get_draft_year()} Draft")
+        print("Lottery winners (top picks): " + ", ".join(f"{i}. {t.team_name}" for i, t in enumerate(self.slots_top(), start=1)))
+        if user is not None:
+            print(f"Your pick positions: {user_picks}")
+            if user_picks and input("Show every pick as it happens? (y/n, n shows only your turn and a recap): ").lower() == 'n':
+                self.show_all = False
+
+        while not self.is_over:
+            team = self.team_on_clock()
+            if team == user:
+                self.user_pick()
+            else:
+                self.cpu_pick(team)
+
+        self.finish()
+        self.print_results()
 
     # The teams that own the top picks
     def slots_top(self):

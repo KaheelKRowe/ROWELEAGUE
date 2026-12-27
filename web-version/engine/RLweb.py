@@ -17,12 +17,15 @@ import traceback
 
 import RLsave
 import RLui
+from RLcontracts import ContractsPending, evaluate_offer, min_acceptable_salary, motivation_text
 from RLdifficulty import DIFFICULTIES
+from RLdraft import Draft
 from RLleague import League
-from RLteam import MAX_ROSTER, MIN_ROSTER
+from RLteam import MAX_ROSTER, MIN_ROSTER, RosterTooSmall
 
 league = None      # the game being played
 candidate = None   # a league that has been generated but whose team hasn't been chosen yet
+draft = None       # the draft in progress (or just finished). It isn't part of a save, so saving waits until it is over.
 
 # Slice 1 has no offers screen yet, so a CPU trade offer shouldn't stop a simulation. The trades update turns this on.
 STOP_ON_OFFERS = False
@@ -66,7 +69,7 @@ def new_league():
 
 def choose_team(team_id, difficulty):
     """Starts the game with the chosen team. Only teams allowed at that difficulty can be chosen."""
-    global league, candidate
+    global league, candidate, draft
     if candidate is None:
         raise ApiError("Generate a league first.")
     if difficulty not in DIFFICULTIES:
@@ -76,7 +79,7 @@ def choose_team(team_id, difficulty):
         raise ApiError(f"That team isn't available on {difficulty}.")
     candidate.user_team = team
     candidate.difficulty = difficulty
-    league, candidate = candidate, None
+    league, candidate, draft = candidate, None, None
     return state()
 
 
@@ -118,6 +121,8 @@ def state():
         "max_roster": MAX_ROSTER,
         "banners": banners,
         "offers": len(game.pending_offers),
+        "draft_done": game.draft_done,
+        "expired": len(game.expired_players(team)),
         "champions": list(game.champions),
     }
 
@@ -275,22 +280,369 @@ def quick_offseason():
 
 
 # ---------------------------------------------------------------------------
+# Playoffs
+# ---------------------------------------------------------------------------
+
+def _series_data(series, playoffs):
+    def side(team):
+        return {"id": team.team_id, "name": team.team_name, "seed": playoffs.seed_of(team) if series.conference else None,
+                "user": team is league.user_team}
+    return {"team1": side(series.team1), "team2": side(series.team2), "wins1": series.wins1, "wins2": series.wins2,
+            "winner": series.winner.team_id if series.winner else None, "status": series.score_text() if (series.wins1 or series.wins2) else "not started",
+            "user": series.involves(league.user_team)}
+
+
+def playoffs():
+    """The seeds, every round so far and the champion. Starts the bracket the first time it is asked for during the playoffs."""
+    game = _need_game()
+    if game.playoffs is None:
+        if game.calendar.phase != "Playoffs":
+            raise ApiError("The playoffs are not open.")
+        game.start_playoffs()
+    bracket = game.playoffs
+    seeds = {conf: [{"seed": i, "id": t.team_id, "name": t.team_name, "wins": t.wins, "losses": t.losses, "user": t is game.user_team}
+                    for i, t in enumerate(order, start=1)]
+             for conf, order in (("Eastern", bracket.eastern_seeds), ("Western", bracket.western_seeds))}
+    mine = bracket.series_for(game.user_team)
+    return {
+        "seeds": seeds,
+        "rounds": [{"name": r[0].round_name, "series": [_series_data(x, bracket) for x in r]} for r in bracket.rounds],
+        "current_round": bracket.current_round_name if bracket.rounds else None,
+        "complete": bracket.is_complete,
+        "champion": bracket.champion.team_name if bracket.champion else None,
+        "user_champion": bracket.champion is game.user_team if bracket.champion else False,
+        "your_series": mine.score_text() if mine and (mine.wins1 or mine.wins2) else ("your series hasn't started" if mine else None),
+        "in_playoffs": mine is not None,
+        "phase": game.calendar.phase,
+    }
+
+
+def sim_playoffs(mode):
+    """Plays part of the playoffs: a day of games, the rest of the round, up to the Finals, or all of it."""
+    game = _need_game()
+    if mode not in ("game", "round", "finals", "all"):
+        raise ApiError("Unknown simulation length.")
+    if game.calendar.phase != "Playoffs":
+        raise ApiError("The playoffs are not open.")
+    if game.playoffs is None:
+        game.start_playoffs()
+    if game.playoffs.is_complete:
+        raise ApiError("The playoffs are over.")
+    game.sim_playoffs(mode)
+    return state()
+
+
+def finish_playoffs():
+    """Moves from the end of the playoffs to the draft."""
+    game = _need_game()
+    if game.calendar.phase != "Playoffs":
+        raise ApiError("The playoffs are not open.")
+    if game.playoffs is None or not game.playoffs.is_complete:
+        raise ApiError("The playoffs aren't finished yet.")
+    while game.calendar.phase == "Playoffs":
+        game.advance_day(False)
+    return state()
+
+
+# ---------------------------------------------------------------------------
+# The draft
+# ---------------------------------------------------------------------------
+
+def _rookie_row(player):
+    return {"id": player.player_id, "name": f"{player.player_first} {player.player_last}", "position": player.position_label, "age": player.age,
+            "ovr": player.overall, "potential": player.get_potential_grade(), "pot_value": player.potential, "archetype": player.archetype}
+
+
+def _need_draft():
+    game = _need_game()
+    if game.calendar.phase != "Draft":
+        raise ApiError("The draft isn't open.")
+    return game
+
+
+def _progress_draft():
+    """CPU teams pick until it is the user's turn. When the last pick is made, the draft is wrapped up."""
+    game = league
+    draft.pick_log = []   # "picks since your last turn" starts over after each move of yours
+    draft.run_cpu_picks()
+    if draft.is_over and not game.draft_done:
+        draft.finish()
+        game.draft_done = True
+        game.ensure_draft_picks()
+
+
+def draft_status():
+    """Where the draft stands: whose turn it is, the picks made, the prospects left and your picks to come."""
+    game = _need_draft()
+    user = game.user_team
+    info = {"phase": game.calendar.phase, "done": game.draft_done, "started": draft is not None, "year": game.calendar.get_draft_year(),
+            "roster_count": user.roster_count(), "max_roster": MAX_ROSTER}
+    if draft is None:
+        return info
+    on_clock = draft.team_on_clock()
+    info.update({
+        "total_picks": draft.total_picks, "current_pick": min(draft.current_pick, draft.total_picks),
+        "pick_label": draft.pick_label() if not draft.is_over else None,
+        "on_clock": on_clock.team_name if on_clock else None,
+        "your_turn": on_clock is user,
+        "your_picks": [i + 1 for i, t in enumerate(draft.draft_order) if t is user and i + 1 >= draft.current_pick],
+        "lottery": [t.team_name for t in draft.slots_top()],
+        "recent": list(draft.pick_log),
+        "picks": [{"pick": n, "team": t.team_name, "player": _rookie_row(r), "salary": r.salary, "user": t is user, "kept": r in t.roster}
+                  for (n, t, r) in draft.picks_made],
+        "prospects": [_rookie_row(r) for r in sorted(draft.rookie_pool, key=lambda r: r.overall, reverse=True)],
+        "signable": [{"id": p.player_id, "name": f"{p.player_first} {p.player_last}", "ovr": p.overall, "salary": p.salary,
+                      "position": p.position_label} for p in user.roster if p.contract_years > 0],
+    })
+    return info
+
+
+def draft_start():
+    """Runs the lottery and the draft up to the user's first pick."""
+    global draft
+    game = _need_draft()
+    if game.draft_done:
+        raise ApiError("The draft is already finished.")
+    if draft is not None:
+        raise ApiError("The draft has already started.")
+    draft = Draft(game)
+    draft.show_all = False
+    draft.begin()
+    _progress_draft()
+    return draft_status()
+
+
+def _need_turn():
+    _need_draft()
+    if draft is None or draft.is_over:
+        raise ApiError("There is no pick to make.")
+    if draft.team_on_clock() is not league.user_team:
+        raise ApiError("It isn't your turn.")
+
+
+def draft_pick(player_id, sign=True):
+    """Takes a prospect with your pick. sign=False sends him to free agency instead of signing him."""
+    _need_turn()
+    rookie = next((r for r in draft.rookie_pool if r.player_id == player_id), None)
+    if rookie is None:
+        raise ApiError("That player isn't available.")
+    if draft.take_for_user(rookie, sign) == "no_room":
+        raise ApiError(f"Your roster is full ({MAX_ROSTER} players under contract). Release a player first, or send him to free agency.")
+    _progress_draft()
+    return draft_status()
+
+
+def draft_auto():
+    """Takes the best available prospect for your team and signs him."""
+    _need_turn()
+    best = draft.best_available(league.user_team)
+    if best is None:
+        draft.pass_for_user()
+    elif draft.take_for_user(best, True) == "no_room":
+        raise ApiError(f"Your roster is full ({MAX_ROSTER} players under contract). Release a player first.")
+    _progress_draft()
+    return draft_status()
+
+
+def draft_pass():
+    _need_turn()
+    draft.pass_for_user()
+    _progress_draft()
+    return draft_status()
+
+
+def release_player(player_id):
+    """Releases one of your players with a contract. His salary stays on your cap as dead money."""
+    game = _need_game()
+    if game.calendar.phase not in ("Draft", "Free Agency"):
+        raise ApiError("Players can only be released in the draft and free agency phases.")
+    team = game.user_team
+    player = next((p for p in team.roster if p.player_id == player_id and p.contract_years > 0), None)
+    if player is None:
+        raise ApiError("That player isn't on your roster under contract.")
+    team.remove_player(player.player_id)
+    game.free_agents.append(player)
+    game.refresh_minutes(team)
+    print(f"Released {player.player_first} {player.player_last}. His ${player.salary:,} stays on your cap as dead money.")
+    return state()
+
+
+# ---------------------------------------------------------------------------
+# Contracts (re-signing your players)
+# ---------------------------------------------------------------------------
+
+def _contract_row(player):
+    if player.asking_salary is None:
+        player.set_asking_contract()
+    return {"id": player.player_id, "name": f"{player.player_first} {player.player_last}", "position": player.position_label, "age": player.age,
+            "ovr": player.overall, "potential": player.get_potential_grade(), "salary": player.salary, "years_left": player.contract_years,
+            "ask_salary": player.asking_salary, "ask_years": player.asking_years, "motivation": motivation_text(player)}
+
+
+def contracts():
+    """Your players whose contracts have run out (they need a decision) and those in their last year."""
+    game = _need_game()
+    team = game.user_team
+    key = lambda p: -p.overall
+    return {"expired": [_contract_row(p) for p in sorted(game.expired_players(team), key=key)],
+            "final_year": [_contract_row(p) for p in sorted(game.final_year_players(team), key=key)],
+            "payroll": team.total_payroll(), "cap": team.salary_cap, "tax_line": RLui.TAX_LINE, "roster_count": team.roster_count(),
+            "max_roster": MAX_ROSTER, "phase": game.calendar.phase}
+
+
+def _expired_player(player_id):
+    game = _need_game()
+    player = next((p for p in game.expired_players(game.user_team) if p.player_id == player_id), None)
+    if player is None:
+        raise ApiError("That player's contract hasn't run out.")
+    if player.asking_salary is None:
+        player.set_asking_contract()
+    return player
+
+
+def contract_offer(player_id, salary, years):
+    """Offers an expired player a new contract. He accepts or explains why not."""
+    player = _expired_player(player_id)
+    game, team = league, league.user_team
+    if not isinstance(salary, (int, float)) or not isinstance(years, int) or salary < 500_000 or not 1 <= years <= 5:
+        raise ApiError("That isn't a valid offer. Choose a salary of at least $0.5M and 1 to 5 years.")
+    salary = int(salary)
+    if not team.has_room():
+        raise ApiError(f"Your roster is full ({MAX_ROSTER} players under contract). Release someone before re-signing him.")
+    verdict = evaluate_offer(player, team, salary, player.asking_salary, re_signing=True)
+    if not verdict["accepted"]:
+        return {"signed": False, "reason": verdict["reason"]}
+    game.resign_player(team, player, salary, years)
+    game.refresh_minutes(team)
+    return {"signed": True, "message": f"{player.player_first} {player.player_last} re-signed for ${salary:,} a year through {years} year(s)."}
+
+
+def contract_ask(player_id):
+    """The lowest salary he would re-sign for, or None if nothing would keep him."""
+    player = _expired_player(player_id)
+    return {"salary": min_acceptable_salary(player, league.user_team, player.asking_salary, re_signing=True)}
+
+
+def contract_release(player_id):
+    """Lets an expired player go to free agency."""
+    player = _expired_player(player_id)
+    league.release_expired(league.user_team, player)
+    league.refresh_minutes(league.user_team)
+    print(f"{player.player_first} {player.player_last} is now a free agent.")
+    return contracts()
+
+
+def open_free_agency():
+    """Moves from the draft to the start of free agency. Every expired contract has to be decided first."""
+    game = _need_game()
+    if game.calendar.phase != "Draft":
+        raise ApiError("It isn't the draft phase.")
+    if not game.draft_done:
+        raise ApiError("Hold the draft first.")
+    try:
+        while game.calendar.phase == "Draft":
+            game.advance_day(False)
+    except ContractsPending as problem:
+        raise ApiError(str(problem))
+    return state()
+
+
+# ---------------------------------------------------------------------------
+# Free agency
+# ---------------------------------------------------------------------------
+
+def free_agents():
+    """Every free agent with what he is asking, and whether your team could fit that."""
+    game = _need_game()
+    team = game.user_team
+    return {"players": [{"id": p.player_id, "name": f"{p.player_first} {p.player_last}", "position": p.position_label, "age": p.age, "ovr": p.overall,
+                         "potential": p.get_potential_grade(), "archetype": p.archetype, "salary": p.salary, "years": p.contract_years,
+                         "fits": team.can_sign(p)[0]} for p in sorted(game.free_agents, key=lambda p: -p.overall)],
+            "payroll": team.total_payroll(), "cap": team.salary_cap, "cap_space": max(0, team.available_salary()),
+            "roster_count": team.roster_count(), "max_roster": MAX_ROSTER, "min_roster": MIN_ROSTER}
+
+
+def sign_free_agent(player_id, offer=None):
+    """Tries to sign a free agent at his asking price, or at the higher salary he said he would take (offer, in dollars)."""
+    game = _need_game()
+    team = game.user_team
+    player = next((p for p in game.free_agents if p.player_id == player_id), None)
+    if player is None:
+        raise ApiError("That player is no longer a free agent.")
+    ask = player.salary
+    price = ask if offer is None else int(offer)
+    name = f"{player.player_first} {player.player_last}"
+    try:
+        player.salary = price
+        fits, why = team.can_sign(player)
+        if not fits:
+            return {"signed": False, "reason": why, "would_sign_for": None}
+        verdict = evaluate_offer(player, team, price, ask)
+        if not verdict["accepted"]:
+            player.salary = ask
+            higher = min_acceptable_salary(player, team, ask)
+            affordable = False
+            if higher is not None:
+                player.salary = higher
+                affordable, why = team.can_sign(player)
+            player.salary = ask
+            return {"signed": False, "reason": verdict["reason"], "motivation": motivation_text(player), "would_sign_for": higher,
+                    "affordable": affordable, "why": "" if affordable else why}
+        if not team.add_player(player):
+            return {"signed": False, "reason": "The contract could not be completed.", "would_sign_for": None}
+    except Exception:
+        player.salary = ask
+        raise
+    game.free_agents.remove(player)
+    player.acquired_date = game.calendar.current_date
+    game.refresh_minutes(team)
+    return {"signed": True, "message": f"Signed {name} for ${player.salary:,} a year through {player.contract_years} year(s)."}
+
+
+def fa_advance(days):
+    """Runs free agency for some days (the CPU teams sign players each day), or to the end when days is 0.
+    Stops early, with a notice, if you don't have enough players to start the season."""
+    game = _need_game()
+    if game.calendar.phase != "Free Agency":
+        raise ApiError("Free agency isn't open.")
+    previous_label = game.calendar.get_season_label()
+    notice = None
+    steps = 0
+    while game.calendar.phase == "Free Agency" and (days == 0 or steps < days):
+        game.cpu_free_agency_day()
+        previous_label = game.calendar.get_season_label()
+        try:
+            game.advance_day(False)
+        except RosterTooSmall as problem:
+            notice = f"{problem} Sign free agents first."
+            break
+        steps += 1
+    if game.calendar.phase != "Free Agency":
+        game.end_of_season(previous_label)
+    result = state()
+    result["notice"] = notice
+    return result
+
+
+# ---------------------------------------------------------------------------
 # Saving. The page keeps the bytes (as base64 text) in the browser's storage.
 # ---------------------------------------------------------------------------
 
 def export_save():
     game = _need_game()
+    if draft is not None and not game.draft_done:
+        raise ApiError("Finish the draft before saving. A draft in progress can't be saved.")
     return {"data": base64.b64encode(RLsave.dumps(game)).decode("ascii"), "summary": RLsave.describe(game)}
 
 
 def import_save(data):
-    global league, candidate
+    global league, candidate, draft
     try:
         loaded = RLsave.loads(base64.b64decode(data))
     except (RLsave.SaveError, ValueError) as error:
         raise ApiError(str(error))
     loaded.stop_on_offers = STOP_ON_OFFERS
-    league, candidate = loaded, None
+    league, candidate, draft = loaded, None, None
     return state()
 
 
@@ -311,7 +663,9 @@ def save_summary(data):
 # ---------------------------------------------------------------------------
 
 API = {fn.__name__: fn for fn in (new_league, choose_team, state, teams, roster, standings, schedule, box_score, sim,
-                                  quick_offseason, export_save, import_save, save_summary)}
+                                  quick_offseason, playoffs, sim_playoffs, finish_playoffs, draft_status, draft_start, draft_pick,
+                                  draft_auto, draft_pass, release_player, contracts, contract_offer, contract_ask, contract_release,
+                                  open_free_agency, free_agents, sign_free_agent, fa_advance, export_save, import_save, save_summary)}
 
 
 def call(name, args_json="[]"):

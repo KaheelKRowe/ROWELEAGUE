@@ -23,6 +23,8 @@ let rosterTeam = null;           // team id shown on the roster screen (null = y
 let sort = { key: "ovr", dir: -1 };
 let saves = [];
 let modal = "";
+let draftFilter = { position: "", sign: true };
+let faFilter = { position: "", fits: false, text: "" };
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -155,17 +157,23 @@ function renderNewGame() {
 // The game screen
 // ---------------------------------------------------------------------------
 
-const TABS = [["dashboard", "Dashboard"], ["roster", "Roster"], ["standings", "Standings"], ["schedule", "Schedule"], ["saves", "Saves"]];
+const PHASE_TABS = { "Playoffs": "Playoffs", "Draft": "Draft and Contracts", "Free Agency": "Free Agency" };
+
+function tabList() {
+  const tabs = [["dashboard", "Dashboard"]];
+  if (PHASE_TABS[game.phase]) tabs.push(["phase", PHASE_TABS[game.phase]]);
+  return tabs.concat([["roster", "Roster"], ["standings", "Standings"], ["schedule", "Schedule"], ["saves", "Saves"]]);
+}
 
 function renderGame() {
-  const tabs = TABS.map(([id, label]) => `<button class="tab ${view === id ? "active" : ""}" data-action="view" data-view="${id}">${label}</button>`).join("");
+  const tabs = tabList().map(([id, label]) => `<button class="tab ${view === id ? "active" : ""}" data-action="view" data-view="${id}">${label}</button>`).join("");
   return `<header class="topbar">
       <div><span class="team-name">${esc(game.team.name)}</span> <span class="record">${game.team.wins}-${game.team.losses}</span></div>
       <div class="meta">${esc(game.date)} · ${esc(game.phase)} · ${esc(game.difficulty)}</div>
       <button class="ghost" data-action="home">Menu</button>
     </header>
     <nav class="tabs" aria-label="Sections">${tabs}</nav>
-    <main class="page">${{ dashboard: renderDashboard, roster: renderRoster, standings: renderStandings, schedule: renderSchedule, saves: renderSaves }[view]()}</main>`;
+    <main class="page">${{ dashboard: renderDashboard, phase: renderPhase, roster: renderRoster, standings: renderStandings, schedule: renderSchedule, saves: renderSaves }[view]()}</main>`;
 }
 
 function gameRows(list, empty) {
@@ -178,6 +186,12 @@ function gameRows(list, empty) {
   ], list);
 }
 
+function offseasonText() {
+  if (game.phase === "Playoffs") return "The regular season is over. The playoffs are on.";
+  if (game.phase === "Draft") return game.draft_done ? `The draft is finished. ${game.expired ? `${game.expired} of your players need a contract decision before free agency opens.` : "Free agency can open."}` : "The draft is next.";
+  return `Free agency is open. You have ${game.roster_count} players and need at least ${game.min_roster} before the season starts.`;
+}
+
 function renderDashboard() {
   const banners = game.banners.map((b) => `<div class="banner">${esc(b)}</div>`).join("");
   const sim = cache.schedule || { played: [], upcoming: [] };
@@ -187,9 +201,9 @@ function renderDashboard() {
         <button data-action="sim" data-mode="month">Sim 30 days</button>
         ${game.can_sim_to_deadline ? `<button data-action="sim" data-mode="deadline">Sim to the trade deadline</button>` : ""}
         <button data-action="sim" data-mode="season">Sim the rest of the regular season</button></div>`
-    : `<p>The regular season is over (${esc(game.phase)} phase). The playoffs, draft, contracts and free agency get their own screens in the next update.
-        Until then this runs them for you: the playoffs are simulated, the draft is auto-picked, your players are re-signed if they are willing, your roster is filled to ${game.min_roster} and free agency runs to the end.</p>
-       <button class="primary" data-action="quick-offseason">Run the offseason (temporary)</button>`;
+    : `<p>${esc(offseasonText())}</p>
+       <div class="sim-buttons"><button class="primary" data-action="view" data-view="phase">Go to ${esc(PHASE_TABS[game.phase])}</button>
+       <button class="ghost" data-action="quick-offseason">Skip the rest of the offseason (automatic)</button></div>`;
   const champion = game.champions.length ? `<p class="muted">Last champion: ${esc(game.champions[game.champions.length - 1])}</p>` : "";
   return `${banners}
     <div class="cards">
@@ -273,6 +287,142 @@ function renderBox(box) {
 }
 
 // ---------------------------------------------------------------------------
+// Offseason screens: playoffs, draft and contracts, free agency
+// ---------------------------------------------------------------------------
+
+function renderPhase() {
+  if (game.phase === "Playoffs") return renderPlayoffs();
+  if (game.phase === "Draft") return renderDraft();
+  return renderFreeAgency();
+}
+
+function seriesCard(s) {
+  const line = (t, wins) => `<div class="series-team ${t.user ? "you-text" : ""} ${s.winner === t.id ? "won" : ""}"><span>${t.seed ? `(${t.seed}) ` : ""}${esc(t.name)}</span><b>${wins}</b></div>`;
+  return `<div class="series ${s.user ? "yours" : ""}">${line(s.team1, s.wins1)}${line(s.team2, s.wins2)}<div class="muted small">${esc(s.status)}</div></div>`;
+}
+
+function renderPlayoffs() {
+  const data = cache.playoffs;
+  if (!data) return `<p class="muted">Loading...</p>`;
+  const buttons = data.complete
+    ? `<button class="primary" data-action="finish-playoffs">Continue to the draft</button>`
+    : `<button class="primary" data-action="sim-playoffs" data-mode="game">Sim 1 day</button>
+       <button data-action="sim-playoffs" data-mode="round">Sim to the end of the round</button>
+       <button data-action="sim-playoffs" data-mode="finals">Sim to the Finals</button>
+       <button data-action="sim-playoffs" data-mode="all">Sim the whole playoffs</button>`;
+  const status = data.complete
+    ? `<p class="banner">${esc(data.champion)} are the champions.${data.user_champion ? " That's your team." : ""}</p>`
+    : `<p>${esc(data.current_round)}. ${data.in_playoffs ? `Your series: ${esc(data.your_series)}.` : "Your team isn't in the playoffs right now."}</p>`;
+  const seeds = ["Eastern", "Western"].map((conf) => `<section><h3>${conf} seeds</h3>${table([
+    { label: "#", num: true, value: (t) => t.seed }, { label: "Team", value: (t) => t.name },
+    { label: "W", num: true, value: (t) => t.wins }, { label: "L", num: true, value: (t) => t.losses },
+  ], data.seeds[conf], { rowClass: (t) => (t.user ? "you" : "") })}</section>`).join("");
+  const rounds = data.rounds.slice().reverse().map((r) => `<section class="card"><h2>${esc(r.name)}</h2><div class="series-grid">${r.series.map(seriesCard).join("")}</div></section>`).join("");
+  return `<section class="card"><h2>Playoffs</h2>${status}<div class="sim-buttons">${buttons}</div></section>${rounds}
+    <section class="card"><h2>Seeds</h2><div class="two-col">${seeds}</div></section>`;
+}
+
+function rookieTable(list, buttonLabel) {
+  const rows = list.filter((p) => !draftFilter.position || p.position === draftFilter.position);
+  return table([
+    { label: "Player", value: (p) => p.name }, { label: "Pos", value: (p) => p.position },
+    { label: "Age", num: true, value: (p) => p.age }, { label: "OVR", num: true, value: (p) => p.ovr },
+    { label: "Pot", value: (p) => p.potential }, { label: "Archetype", value: (p) => p.archetype },
+    { label: "", html: (p) => `<button class="primary" data-action="draft-pick" data-id="${p.id}">${buttonLabel}</button>` },
+  ], rows);
+}
+
+function contractsSection(c) {
+  const expired = c.expired.map((p) => `<form class="contract" data-submit="contract-offer" data-id="${p.id}">
+      <div class="contract-info"><b>${esc(p.name)}</b> <span class="muted">${esc(p.position)} · Age ${p.age} · OVR ${p.ovr} · Pot ${esc(p.potential)} · was ${money(p.salary)}</span>
+        <div class="muted small">He asks ${money(p.ask_salary)} for ${p.ask_years} year${p.ask_years === 1 ? "" : "s"}. He ${esc(p.motivation)}.</div></div>
+      <label>Salary ($M) <input name="salary" type="number" step="0.01" min="0.5" value="${(p.ask_salary / 1_000_000).toFixed(2)}" required></label>
+      <label>Years <select name="years">${[1, 2, 3, 4, 5].map((y) => `<option ${y === p.ask_years ? "selected" : ""}>${y}</option>`).join("")}</select></label>
+      <div class="row-buttons"><button class="primary">Offer</button><button type="button" data-action="contract-ask" data-id="${p.id}">What would it take?</button>
+        <button type="button" class="ghost danger" data-action="contract-release" data-id="${p.id}">Let him go</button></div></form>`).join("");
+  const final = c.final_year.length ? `<h3>Last year of the deal</h3>${table([
+    { label: "Player", value: (p) => p.name }, { label: "Pos", value: (p) => p.position }, { label: "Age", num: true, value: (p) => p.age },
+    { label: "OVR", num: true, value: (p) => p.ovr }, { label: "Salary", num: true, value: (p) => money(p.salary) }, { label: "He", value: (p) => p.motivation },
+  ], c.final_year)}` : "";
+  return `<section class="card"><h2>Contracts</h2>
+    ${c.expired.length ? `<p>These players' contracts have run out. Decide on each one before free agency opens. You can go over the cap to re-sign your own players. Payroll ${money(c.payroll)} (cap ${money(c.cap)}, tax line ${money(c.tax_line)}).</p>${expired}` : `<p class="muted">No contracts need a decision.</p>`}
+    ${final}</section>`;
+}
+
+function renderDraft() {
+  const d = cache.draft;
+  if (!d) return `<p class="muted">Loading...</p>`;
+  let draftHtml;
+  if (!d.started && !d.done) {
+    draftHtml = `<p>The ${d.year} draft: a lottery decides the top picks among the teams that missed the playoffs, then both rounds run. The CPU teams pick until it is your turn.</p>
+      <p class="muted small">A draft in progress can't be saved, so finish it in one sitting.</p>
+      <button class="primary" data-action="draft-start">Start the draft</button>`;
+  } else if (d.done && !d.started) {
+    draftHtml = `<p>The ${d.year} draft is finished.</p>`;
+  } else if (!d.done) {
+    const full = d.roster_count >= d.max_roster;
+    const positions = ["", "PG", "SG", "SF", "PF", "C"].map((x) => `<option value="${x}" ${draftFilter.position === x ? "selected" : ""}>${x || "All positions"}</option>`).join("");
+    draftHtml = `<p><b>${esc(d.pick_label)}</b> of ${d.total_picks}. ${d.your_turn ? "You are on the clock." : `On the clock: ${esc(d.on_clock)}.`}
+      Your remaining picks: ${d.your_picks.join(", ") || "none"}. Lottery top picks: ${d.lottery.map(esc).join(", ")}.</p>
+      ${d.recent.length ? `<details open><summary>Picks since your last turn (${d.recent.length})</summary><ul class="log">${d.recent.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></details>` : ""}
+      <div class="toolbar"><label>Position <select data-change="draft-position">${positions}</select></label>
+        <label class="check"><input type="checkbox" data-change="draft-sign" ${draftFilter.sign ? "checked" : ""}> Sign the player I draft (uncheck to send him to free agency)</label>
+        <button data-action="draft-auto">Auto-pick the best available</button><button class="ghost" data-action="draft-pass">Pass</button></div>
+      ${full ? `<div class="banner">Your roster is full (${d.max_roster}). Release a player to sign a rookie. Released salary stays on your cap.<div class="row-buttons wrap">${d.signable.map((p) => `<button class="ghost danger" data-action="release" data-id="${p.id}" data-name="${esc(p.name)}">Release ${esc(p.name)} (${p.ovr}, ${money(p.salary)})</button>`).join("")}</div></div>` : ""}
+      ${rookieTable(d.prospects, "Draft")}`;
+  } else {
+    draftHtml = `<p>The ${d.year} draft is finished.</p>`;
+  }
+  const picks = d.picks && d.picks.length ? `<section class="card"><h2>Draft results</h2>${table([
+    { label: "Pick", num: true, value: (x) => x.pick }, { label: "Team", value: (x) => x.team }, { label: "Player", value: (x) => x.player.name },
+    { label: "Pos", value: (x) => x.player.position }, { label: "Age", num: true, value: (x) => x.player.age }, { label: "OVR", num: true, value: (x) => x.player.ovr },
+    { label: "Pot", value: (x) => x.player.potential }, { label: "Salary", num: true, value: (x) => money(x.salary) },
+  ], d.picks.slice().reverse(), { rowClass: (x) => (x.user ? "you" : "") })}</section>` : "";
+  const ready = d.done && !cache.contracts.expired.length;
+  const open = d.done ? `<section class="card"><h2>Free agency</h2>${ready
+    ? `<p>All contracts are settled. You have ${cache.contracts.roster_count} players under contract.</p><button class="primary" data-action="open-fa">Open free agency</button>`
+    : `<p>Free agency opens once you've decided on every player whose contract has run out.</p>`}</section>` : "";
+  return `<section class="card"><h2>${d.year} Draft</h2>${draftHtml}</section>
+    ${d.done ? contractsSection(cache.contracts) : ""}${open}${picks}`;
+}
+
+function renderFreeAgency() {
+  const f = cache.fa;
+  if (!f) return `<p class="muted">Loading...</p>`;
+  const text = faFilter.text.trim().toLowerCase();
+  const rows = f.players.filter((p) => (!faFilter.position || p.position === faFilter.position) && (!faFilter.fits || p.fits) && (!text || p.name.toLowerCase().includes(text)));
+  const key = ["name", "position", "age", "ovr", "potential", "archetype", "salary", "years"].includes(sort.key) ? sort.key : "ovr";
+  const sorted = rows.slice().sort((a, b) => {
+    const x = a[key], y = b[key];
+    return (typeof x === "string" ? x.localeCompare(y) : x - y) * sort.dir;
+  });
+  const shown = sorted.slice(0, 100);
+  const positions = ["", "PG", "SG", "SF", "PF", "C"].map((x) => `<option value="${x}" ${faFilter.position === x ? "selected" : ""}>${x || "All positions"}</option>`).join("");
+  const low = f.roster_count < f.min_roster;
+  return `<section class="card"><h2>Free agency · ${esc(game.date)}</h2>
+      <p>Roster ${f.roster_count}/${f.max_roster}${low ? ` <b>(you need at least ${f.min_roster} before the season starts)</b>` : ""} · Payroll ${money(f.payroll)} · Cap space ${money(f.cap_space)}</p>
+      <div class="sim-buttons"><button class="primary" data-action="fa-advance" data-days="1">Advance 1 day</button><button data-action="fa-advance" data-days="7">Advance 7 days</button>
+        <button data-action="fa-advance" data-days="0">Skip to the end of free agency</button></div>
+      <p class="muted small">The CPU teams sign players every day. A player decides whether he wants to join based on your chances to win, his role and the money.</p></section>
+    <div class="toolbar"><label>Position <select data-change="fa-position">${positions}</select></label>
+      <label>Search <input data-change="fa-text" value="${esc(faFilter.text)}" placeholder="Name"></label>
+      <label class="check"><input type="checkbox" data-change="fa-fits" ${faFilter.fits ? "checked" : ""}> Only players I can fit</label>
+      <span class="muted">${rows.length} player${rows.length === 1 ? "" : "s"}${rows.length > shown.length ? ` (showing the top ${shown.length})` : ""}</span></div>
+    ${table([
+      { key: "name", label: "Player", value: (p) => p.name }, { key: "position", label: "Pos", value: (p) => p.position },
+      { key: "age", label: "Age", num: true, value: (p) => p.age }, { key: "ovr", label: "OVR", num: true, value: (p) => p.ovr },
+      { key: "potential", label: "Pot", value: (p) => p.potential }, { key: "archetype", label: "Archetype", value: (p) => p.archetype },
+      { key: "salary", label: "Asking", num: true, value: (p) => money(p.salary) }, { key: "years", label: "Yrs", num: true, value: (p) => p.years },
+      { label: "", html: (p) => `<button class="${p.fits ? "primary" : ""}" data-action="sign" data-id="${p.id}">Sign</button>` },
+    ], shown, { sortable: true })}`;
+}
+
+function renderDialog(title, body) {
+  return `<div class="overlay" data-action="close-modal"><div class="dialog narrow-dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}" data-stop>
+    <div class="dialog-head"><h2>${esc(title)}</h2><button class="ghost" data-action="close-modal">Close</button></div>${body}</div></div>`;
+}
+
+// ---------------------------------------------------------------------------
 // Loading data for the current view
 // ---------------------------------------------------------------------------
 
@@ -287,10 +437,37 @@ async function loadView() {
   } else if (view === "standings") {
     const result = await run("standings");
     if (result) cache.standings = result.data;
+  } else if (view === "phase") {
+    await loadPhase();
   } else if (view === "saves") {
     saves = await store.list();
   }
   render(true);
+}
+
+async function loadPhase() {
+  if (game.phase === "Playoffs") {
+    const result = await run("playoffs");
+    if (result) cache.playoffs = result.data;
+  } else if (game.phase === "Draft") {
+    const [draftResult, contractResult] = await Promise.all([run("draft_status"), run("contracts")]);
+    if (draftResult && contractResult) { cache.draft = draftResult.data; cache.contracts = contractResult.data; }
+  } else if (game.phase === "Free Agency") {
+    const result = await run("free_agents");
+    if (result) cache.fa = result.data;
+  }
+}
+
+/** Takes a new game state from the engine, refreshes the screen, and autosaves when a new season has begun. */
+async function applyState(state, log = []) {
+  const season = game.season;
+  game = state;
+  simLog = log;
+  cache = {};
+  if (view === "phase" && !PHASE_TABS[game.phase]) view = "dashboard";
+  render();
+  await loadView();
+  if (game.season !== season) await autosave();
 }
 
 async function showGame(state) {
@@ -337,6 +514,31 @@ function download(name, data) {
 // What the buttons do
 // ---------------------------------------------------------------------------
 
+/** Reloads the header state after something changed your roster or payroll. */
+async function refreshGame() {
+  const result = await run("state");
+  if (result) game = result.data;
+}
+
+async function trySign(id, offer) {
+  const result = await run("sign_free_agent", id, offer);
+  if (!result) return;
+  const r = result.data;
+  if (r.signed) {
+    toast(r.message);
+    await refreshGame();
+    const list = await run("free_agents");
+    if (list) cache.fa = list.data;
+    render(true);
+    return;
+  }
+  const higher = r.would_sign_for && r.affordable
+    ? `<p>He would sign for ${money(r.would_sign_for)} a year.</p><div class="sim-buttons"><button class="primary" data-action="sign-higher" data-id="${id}" data-salary="${r.would_sign_for}">Offer ${money(r.would_sign_for)}</button><button class="ghost" data-action="close-modal">Cancel</button></div>`
+    : r.would_sign_for ? `<p>He would sign for ${money(r.would_sign_for)} a year, but you can't fit that. ${esc(r.why)}</p>` : `<p>No offer would change his mind.</p>`;
+  modal = renderDialog("He said no", `<p>${esc(r.reason)}</p>${r.motivation ? `<p class="muted">He ${esc(r.motivation)}.</p>` : ""}${r.motivation ? higher : ""}`);
+  render(true);
+}
+
 const actions = {
   async "new-game"() {
     const result = await working("Creating a league...", () => run("new_league"));
@@ -377,23 +579,74 @@ const actions = {
     const mode = el.dataset.mode;
     if (mode === "season" && !confirm("Simulate the rest of the regular season?")) return;
     const result = await working("Simulating...", () => run("sim", mode));
-    if (!result) return;
-    game = result.data;
-    simLog = result.log;
-    cache = {};
-    render();
-    await loadView();
+    if (result) await applyState(result.data, result.log);
   },
   async "quick-offseason"() {
-    const before = game.season;
+    if (!confirm("Let the game play the rest of the offseason for you? The playoffs are simulated, the draft is auto-picked, your players are re-signed if they are willing, your roster is filled and free agency runs to the end.")) return;
     const result = await working("Running the playoffs, draft and free agency...", () => run("quick_offseason"));
     if (!result) return;
+    const champion = result.data.champions.length ? `Last champion: ${result.data.champions[result.data.champions.length - 1]}` : "";
+    await applyState(result.data, [`The ${result.data.season_label} season is about to begin.`, champion].filter(Boolean));
+  },
+  async "sim-playoffs"(el) {
+    const result = await working("Playing games...", () => run("sim_playoffs", el.dataset.mode));
+    if (result) await applyState(result.data, result.log);
+  },
+  async "finish-playoffs"() {
+    const result = await working("Moving on to the draft...", () => run("finish_playoffs"));
+    if (result) await applyState(result.data);
+  },
+  async "draft-start"() {
+    const result = await working("Running the lottery and the early picks...", () => run("draft_start"));
+    if (result) { await refreshGame(); cache.draft = result.data; render(); }
+  },
+  async "draft-pick"(el) {
+    const result = await working("Drafting...", () => run("draft_pick", el.dataset.id, draftFilter.sign));
+    if (result) { await refreshGame(); cache.draft = result.data; render(true); }
+  },
+  async "draft-auto"() {
+    const result = await working("Drafting...", () => run("draft_auto"));
+    if (result) { await refreshGame(); cache.draft = result.data; render(true); }
+  },
+  async "draft-pass"() {
+    const result = await working("Passing...", () => run("draft_pass"));
+    if (result) { await refreshGame(); cache.draft = result.data; render(true); }
+  },
+  async release(el) {
+    if (!confirm(`Release ${el.dataset.name}? His salary stays on your cap as dead money.`)) return;
+    const result = await run("release_player", el.dataset.id);
+    if (!result) return;
     game = result.data;
-    simLog = [`The ${game.season_label} season is about to begin.`, game.champions.length ? `Last champion: ${game.champions[game.champions.length - 1]}` : ""].filter(Boolean);
-    cache = {};
-    render();
     await loadView();
-    if (game.season !== before) await autosave();
+  },
+  async "contract-ask"(el) {
+    const result = await run("contract_ask", el.dataset.id);
+    if (!result) return;
+    toast(result.data.salary ? `He would re-sign for ${money(result.data.salary)} a year.` : "Nothing you can offer will keep him. He is leaving either way.");
+  },
+  async "contract-release"(el) {
+    if (!confirm("Let him go to free agency?")) return;
+    const result = await run("contract_release", el.dataset.id);
+    if (result) { cache.contracts = result.data; await refreshGame(); render(true); }
+  },
+  async "open-fa"() {
+    const result = await working("Opening free agency...", () => run("open_free_agency"));
+    if (result) await applyState(result.data);
+  },
+  async sign(el) {
+    await trySign(el.dataset.id, null);
+  },
+  async "sign-higher"(el) {
+    modal = "";
+    await trySign(el.dataset.id, Number(el.dataset.salary));
+  },
+  async "fa-advance"(el) {
+    const days = Number(el.dataset.days);
+    if (days === 0 && !confirm("Skip to the end of free agency? You won't be able to sign anyone else this period.")) return;
+    const result = await working("Running free agency...", () => run("fa_advance", days));
+    if (!result) return;
+    if (result.data.notice) toast(result.data.notice);
+    await applyState(result.data, result.log);
   },
   async box(el) {
     const result = await run("box_score", Number(el.dataset.index));
@@ -423,6 +676,11 @@ const actions = {
 };
 
 const changes = {
+  "draft-position"(el) { draftFilter.position = el.value; render(true); },
+  "draft-sign"(el) { draftFilter.sign = el.checked; },
+  "fa-position"(el) { faFilter.position = el.value; render(true); },
+  "fa-text"(el) { faFilter.text = el.value; render(true); },
+  "fa-fits"(el) { faFilter.fits = el.checked; render(true); },
   async "roster-team"(el) {
     rosterTeam = el.value;
     await loadView();
@@ -440,6 +698,20 @@ const changes = {
 };
 
 const submits = {
+  async "contract-offer"(form) {
+    const data = new FormData(form);
+    const result = await run("contract_offer", form.dataset.id, Math.round(Number(data.get("salary")) * 1_000_000), Number(data.get("years")));
+    if (!result) return;
+    if (result.data.signed) {
+      toast(result.data.message);
+      const list = await run("contracts");
+      if (list) cache.contracts = list.data;
+      await refreshGame();
+      render(true);
+    } else {
+      toast(`He turned it down. ${result.data.reason}`);
+    }
+  },
   async "save-slot"(form) {
     const name = new FormData(form).get("name").trim();
     if (!name) return;

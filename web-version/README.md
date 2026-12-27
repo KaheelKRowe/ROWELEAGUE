@@ -2,7 +2,7 @@
 
 The same game as the [terminal version](../terminal-version/), running in the browser with no server.
 
-**Status:** first slice done. You can start a game (Easy, Normal or Hard), simulate the regular season, and view the roster, standings, schedule and box scores. Games save in the browser and can be downloaded or imported as files. The playoffs, draft, contracts, free agency and trades are not built as screens yet. Until they are, one button plays the whole offseason for you.
+**Status:** second slice done. You can play a full season and offseason on screens: start a game (Easy, Normal or Hard), simulate the regular season, play the playoffs, run the draft, re-sign or release your players, sign free agents and move into the next season. Trades and CPU offers are not built as screens yet. A "skip the offseason" button plays the offseason automatically if you want it.
 
 ## How it works
 
@@ -43,8 +43,12 @@ python -m unittest discover -s tests
 
 Any static host works. For GitHub Pages: repository Settings, Pages, deploy from the `main` branch, root folder. The game is then at `https://<user>.github.io/roweleague/web-version/`.
 
+## Notes
+
+- A draft in progress can't be saved (the draft isn't part of a save file), so finish it in one sitting. Everything else can be saved at any time.
+- The page autosaves when a new season starts.
+
 ## Next
 
-1. Playoffs, draft, contracts and free agency screens (replacing the temporary offseason button).
-2. Trades, CPU offers and draft picks.
-3. History and awards, polish, deployment.
+1. Trades, CPU offers and draft picks (and stopping simulations when an offer arrives).
+2. History and awards, polish, deployment.
