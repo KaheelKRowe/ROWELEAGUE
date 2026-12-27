@@ -1,11 +1,68 @@
-import random
+from RLgame import GameContext
 
+ROUND_NAMES = ["First Round", "Conference Semifinals", "Conference Finals", "Finals"]
+
+
+# One best-of-7 series. team1 is the higher seed.
+class Series:
+    def __init__(self, team1, team2, round_name, conference=None, best_of=7):
+        self.team1 = team1
+        self.team2 = team2
+        self.round_name = round_name
+        self.conference = conference
+        self.wins_needed = best_of // 2 + 1
+        self.wins1 = 0
+        self.wins2 = 0
+        self.winner = None
+        self.boxes = []       # the box score of every game played so far, in order
+
+    # The team with home court in the next game: the higher seed hosts games 1, 2, 5 and 7 (2-2-1-1-1)
+    def home_team(self):
+        return self.team1 if self.game_number() + 1 in (1, 2, 5, 7) else self.team2
+
+    @property
+    def is_complete(self):
+        return self.winner is not None
+
+    def involves(self, team):
+        return team is self.team1 or team is self.team2
+
+    def record_game(self, winner, box=None):
+        if box is not None:
+            self.boxes.append(box)
+        if winner is self.team1:
+            self.wins1 += 1
+        else:
+            self.wins2 += 1
+        if self.wins1 == self.wins_needed:
+            self.winner = self.team1
+        elif self.wins2 == self.wins_needed:
+            self.winner = self.team2
+
+    def game_number(self):
+        return self.wins1 + self.wins2
+
+    # Series score from the point of view of the team that is ahead (or tied)
+    def score_text(self):
+        leader, trailer = (self.team1, self.team2) if self.wins1 >= self.wins2 else (self.team2, self.team1)
+        high, low = max(self.wins1, self.wins2), min(self.wins1, self.wins2)
+        if self.wins1 == self.wins2:
+            return f"series tied {high}-{low}"
+        if self.is_complete:
+            return f"{leader.team_name} win the series {high}-{low}"
+        return f"{leader.team_name} lead {high}-{low}"
+
+
+# The playoffs, played one day at a time. All series in a round play a game each day, and the next round
+# starts once every series in the round is finished.
 class Playoffs:
     def __init__(self, league):
         self.league = league
         self.eastern_seeds = []
         self.western_seeds = []
-        self.bracket = {}
+        self.byes = {}        # conference -> the 1 seed that skips the first round
+        self.rounds = []      # list of rounds, each a list of Series
+        self.round_index = 0
         self.champion = None
 
     # Determines the seeding for the playoffs, division winners determine tiebreakers
@@ -16,11 +73,11 @@ class Playoffs:
             division_winners = set()
             for division in ["Atlantic", "Central", "Southeast"] if conference == "Eastern" else ["Northwest", "Pacific", "Southwest"]:
                 division_teams = [t for t in conference_teams if t.division == division]
-                winner = max(division_teams, key=lambda t: t.wins / (t.wins + t.losses) if (t.wins + t.losses) > 0 else 0)
+                winner = max(division_teams, key=lambda t: t.win_pct)
                 division_winners.add(winner.team_id)
 
             conference_teams.sort(key=lambda t: (
-                t.wins / (t.wins + t.losses) if (t.wins + t.losses) > 0 else 0,
+                t.win_pct,
                 t.team_id in division_winners
             ), reverse=True)
 
@@ -30,7 +87,7 @@ class Playoffs:
                 self.eastern_seeds = top_seven
             else:
                 self.western_seeds = top_seven
-    
+
     # Displays the playoff seeds
     def display_seeds(self):
         for conference in ["Eastern", "Western"]:
@@ -39,96 +96,115 @@ class Playoffs:
 
             seeds = self.eastern_seeds if conference == "Eastern" else self.western_seeds
             for i, team in enumerate(seeds, start=1):
-                pct = team.wins / (team.wins + team.losses) if (team.wins + team.losses) > 0 else 0
+                pct = team.win_pct
                 print(f" #{i} {team.team_name:<20} {team.wins:<5} {team.losses:<5} {pct:.3f}")
-    
-    # Creates the playoff bracket and handles the simulation
-    def create_bracket(self):
-        self.bracket = {}
 
+    # Sets up the first round. The 1 seed in each conference gets a bye.
+    def start(self):
+        self.determine_seeds()
+        first_round = []
         for conference, seeds in [("Eastern", self.eastern_seeds), ("Western", self.western_seeds)]:
-            
-            # 1 Seed from each conference gets a bye round
-            bye_team = seeds[0]
+            self.byes[conference] = seeds[0]
+            for high, low in [(1, 6), (2, 5), (3, 4)]:   # 2 v 7, 3 v 6, 4 v 5
+                first_round.append(Series(seeds[high], seeds[low], ROUND_NAMES[0], conference))
+        self.rounds = [first_round]
+        self.round_index = 0
+        print(f"\n=== {ROUND_NAMES[0]} ===")
 
-            round_1 = [
-                (seeds[1], seeds[6]), # 2 vs 7
-                (seeds[2], seeds[5]), # 3 vs 6
-                (seeds[3], seeds[4])  # 4 vs 5
-            ]
+    # Where a team was seeded in its conference (1 is best)
+    def seed_of(self, team):
+        seeds = self.eastern_seeds if team.conference == "Eastern" else self.western_seeds
+        return seeds.index(team) + 1
 
-            self.bracket[conference] = {
-                "bye": bye_team,
-                "round_1": round_1,
-                "round_1_winners": [],
-                "round_2": [],
-                "conference_final": [],
-                "Conference_champion": None
-            }
+    # Builds the next round once every series in the current one is finished
+    def build_next_round(self):
+        finished = self.rounds[self.round_index]
+        next_index = self.round_index + 1
+        name = ROUND_NAMES[next_index]
+        next_round = []
 
-            for matchup in round_1:
-                winner = self.simulate_series(matchup[0], matchup[1])
-                self.bracket[conference]["round_1_winners"].append(winner)
+        if next_index == 1:
+            for conference in ["Eastern", "Western"]:
+                winners = [s.winner for s in finished if s.conference == conference]
+                # first round order is 2v7, 3v6, 4v5: the 1 seed faces the 4v5 winner, 2v7 winner faces 3v6 winner
+                for a, b in [(self.byes[conference], winners[2]), (winners[0], winners[1])]:
+                    high, low = sorted([a, b], key=self.seed_of)
+                    next_round.append(Series(high, low, name, conference))
+        elif next_index == 2:
+            for conference in ["Eastern", "Western"]:
+                winners = [s.winner for s in finished if s.conference == conference]
+                high, low = sorted(winners, key=self.seed_of)
+                next_round.append(Series(high, low, name, conference))
+        else:
+            east, west = finished[0].winner, finished[1].winner
+            high, low = sorted([east, west], key=lambda t: t.win_pct, reverse=True)
+            next_round.append(Series(high, low, name))
 
-            winners = self.bracket[conference]["round_1_winners"]
-            # winners[0] = winner of 2v7
-            # winners[1] = winner of 3v6
-            # winners[2] = winner of 4v5
+        self.rounds.append(next_round)
+        self.round_index = next_index
+        print(f"\n=== {name} ===")
 
-            round_2 = [
-                (bye_team, winners[2]),
-                (winners[0], winners[1])
-            ]
+    @property
+    def is_complete(self):
+        return self.champion is not None
 
-            self.bracket[conference]["round_2"] = round_2
+    @property
+    def current_round_name(self):
+        return ROUND_NAMES[self.round_index]
 
-            round_2_winners = []
-            for matchup in round_2:
-                winner = self.simulate_series(matchup[0], matchup[1])
-                round_2_winners.append(winner)
+    # The series the given team is still playing in, if any
+    def series_for(self, team):
+        if team is None or not self.rounds:
+            return None
+        for series in self.rounds[self.round_index]:
+            if series.involves(team):
+                return series
+        return None
 
-            self.bracket[conference]["conference_final"] = round_2_winners
+    # Plays one game in every unfinished series of the current round.
+    # show: "all" prints every game, "user" prints only the user's team's games, "none" prints only finished series.
+    def play_day(self, show="user"):
+        if self.is_complete or not self.rounds:
+            return
+        user = self.league.user_team
+        date_text = self.league.calendar.current_date.strftime('%b %d')
+        ctx = GameContext(self.league.teams)
 
-            conf_champion = self.simulate_series(round_2_winners[0], round_2_winners[1])
-            self.bracket[conference]["Conference_champion"] = conf_champion
+        for series in self.rounds[self.round_index]:
+            if series.is_complete:
+                continue
+            home = series.home_team()
+            away = series.team2 if home is series.team1 else series.team1
+            box = self.league.play_game(home, away, ctx, playoff=True)
+            winner = box.winner
+            series.record_game(winner, box)
+            if show == "all" or (show == "user" and user is not None and series.involves(user)):
+                print(f"{date_text} | {series.round_name} | {series.team1.team_name} vs {series.team2.team_name} | "
+                      f"Game {series.game_number()}: {winner.team_name} win {box.score_text()} | {series.score_text()}")
+            if series.is_complete and show != "silent":
+                loser = series.team2 if series.winner is series.team1 else series.team1
+                print(f"   {series.winner.team_name} beat {loser.team_name} {max(series.wins1, series.wins2)}-{min(series.wins1, series.wins2)}")
 
-        east_champion = self.bracket["Eastern"]["Conference_champion"]
-        west_champion = self.bracket["Western"]["Conference_champion"]
-
-        print(f"\n=== CHAMPIONSHIP ===")
-        season_label = self.league.calendar.get_season_label()
-        champion = self.simulate_series(east_champion, west_champion)
-        self.champion = champion
-        self.league.champions.append(f"{champion.team_name} ({season_label})")
-
-        print(f"\n The {champion.team_name} Are The Champions of the {season_label} Season!")
-
-
-    # simulates a playoff series in a best of 4
-    def simulate_series(self, team1, team2):
-        team1_wins = 0
-        team2_wins = 0
-        game_num = 1
-
-        print(f"\n{team1.team_name} vs {team2.team_name}")
-
-        while team1_wins < 4 and team2_wins < 4:
-            team1_avg_ovr = team1.get_average_overall()
-            team2_avg_ovr = team2.get_average_overall()
-            team1_win_chance = team1_avg_ovr / (team1_avg_ovr + team2_avg_ovr)
-
-            if random.random() < team1_win_chance:
-                team1_wins += 1
-                print(f"Game {game_num}: {team1.team_name} wins | Series: {team1_wins}-{team2_wins}")
+        if all(s.is_complete for s in self.rounds[self.round_index]):
+            if self.round_index == len(ROUND_NAMES) - 1:
+                self.champion = self.rounds[self.round_index][0].winner
+                label = self.league.calendar.get_season_label()
+                self.league.champions.append(f"{self.champion.team_name} ({label})")
+                print(f"\nThe {self.champion.team_name} are the champions of the {label} season!")
+                self.league.record_season_awards(self)
             else:
-                team2_wins += 1
-                print(f"Game {game_num}: {team2.team_name} wins | Series: {team1_wins}-{team2_wins}")
+                self.build_next_round()
 
-            game_num += 1
-        
-        winner = team1 if team1_wins == 4 else team2
-        print(f"\n{winner.team_name} wins the series {max(team1_wins, team2_wins)}-{min(team1_wins, team2_wins)}!")
-        return winner
-
-        
-
+    # Prints every round played so far with series scores
+    def display_bracket(self):
+        if not self.rounds:
+            print("\nThe playoffs have not started.")
+            return
+        for round_series in self.rounds:
+            print(f"\n{round_series[0].round_name}")
+            print("-" * 50)
+            for s in round_series:
+                status = s.score_text() if (s.wins1 or s.wins2) else "not started"
+                print(f"  ({self.seed_of(s.team1) if s.conference else '-'}) {s.team1.team_name} vs ({self.seed_of(s.team2) if s.conference else '-'}) {s.team2.team_name} | {status}")
+        if self.champion:
+            print(f"\nChampion: {self.champion.team_name}")

@@ -1,157 +1,27 @@
-# 🏀 Basketball General Manager Simulation (ROWELEAGUE)
+# Rowe League
 
-A Python-based basketball general manager simulation game that models league operations, player development, team management, and season progression.
+Rowe League is a basketball general manager game. You run one team in a 24-team league: set the roster, work the trade market, manage contracts and the salary cap, draft, sign free agents, and play out seasons, playoffs and history.
 
----
+This repository holds both versions of the project.
 
-## 🚀 Overview
+| Version | Folder | Status |
+|---|---|---|
+| Terminal (Python) | [`terminal-version/`](terminal-version/) | Complete and playable |
+| Web | [`web-version/`](web-version/) | Planned, not started |
 
-This project is a command-line simulation engine where users take control of a basketball team and manage all aspects of a franchise, including roster decisions, drafting, and free agency.
+## Try the terminal version
 
-The system simulates a full league environment with AI-controlled teams, player progression, and a structured season lifecycle.
+You need Python 3 and nothing else (standard library only).
 
----
-
-## 🎮 Features
-
-### 🧠 Game Simulation
-
-* Probabilistic game outcomes based on team overall ratings
-* Full season simulation with 60-game schedules
-* Conference and division-based standings
-
-### 🧑‍💼 Team Management
-
-* 15-player roster limit
-* Salary cap system with payroll and cap tracking
-* Sign and release players
-* Free agency system with user and CPU interaction
-
-### 🧬 Player System
-
-* Randomly generated players with:
-
-  * Position-based attributes
-  * Weighted overall rating system
-  * Potential grading (S–D tiers)
-* Career progression and regression system
-* Aging system with retirement logic
-
-### 📅 League Lifecycle
-
-* Calendar-based phase system:
-
-  * Regular Season
-  * Trade Deadline
-  * Playoffs
-  * Draft
-  * Free Agency
-* Automated season transitions
-
-### 🎯 Draft System
-
-* Lottery-based draft order for top picks
-* Multi-round draft (48 picks)
-* AI drafting logic based on team needs
-* User-controlled draft selections
-
-### 🤖 AI Teams
-
-* CPU teams:
-
-  * Evaluate positional needs
-  * Sign free agents strategically
-  * Draft players based on roster weaknesses
-  * Upgrade rosters dynamically
-
-### 🔄 Trade System
-
-* Player trade values based on rating, age, and potential
-* Team tiers that affect how CPU teams value trades
-* Eligibility cooldowns on recently acquired players
-* Multi-player trade proposals
-* CPU evaluation of incoming trade offers
-
-### 🏆 Playoffs
-
-* Playoff bracket based on regular season standings
-* Championship history tracking
-
----
-
-## 🏗️ Project Structure
-
-```bash
-RLleague.py     # Core simulation engine
-RLteam.py       # Team logic (rosters, salary cap)
-RLplayer.py     # Player generation and development
-RLcalendar.py   # Season phases and date system
-RLdraft.py      # Draft logic and AI drafting
-RLui.py         # Command-line interface
-RLdata.py       # Data (teams, names, positions)
-RLmenu.py       # Entry point/game launcher
-RLplayoffs.py   # League Playoffs
-RLtrades.py     # League trading system
 ```
-
----
-
-## 🛠️ Technologies Used
-
-* Python
-* Object-Oriented Programming (OOP)
-* Randomized simulation/probability systems
-* CLI (Command-Line Interface)
-
----
-
-## ▶️ How to Run
-
-1. Clone the repository:
-
-```bash
-git clone https://github.com/KaheelKRowe/ROWELEAGUE.git
-```
-
-2. Navigate to the project folder:
-
-```bash
-cd ROWELEAGUE
-```
-
-3. Run the game:
-
-```bash
+cd terminal-version
 python RLmenu.py
 ```
 
----
+See [`terminal-version/README.md`](terminal-version/README.md) for how the game works, what is in it and how it is built.
 
-## 🧠 Future Improvements
+## About the project
 
-* Player statistics and box scores
-* Save/load game functionality
-* Improved UI (GUI or web-based interface)
-* More advanced AI decision-making
-* Convert the project into a web-based application using Streamlit or Flask once the terminal version is fully complete
-
----
-
-## 📌 Notes
-
-This project was built to practice:
-
-* Object-oriented programming
-* System design and architecture
-* Simulation logic and state management
-
----
-
-## 👤 Author
-
-**Kaheel Rowe**
-GitHub: https://github.com/KaheelKRowe
-
----
-
-⭐ If you found this project interesting, feel free to star the repo!
+- Built by Kaheel Rowe as a portfolio project, with Claude (Anthropic) writing and explaining the code while I directed what got built.
+- The terminal version is plain Python with no dependencies, and saves are plain JSON, which makes a web version practical.
+- The terminal version has a unit test suite and headless season simulations that were used to check balance (league strength, parity, payroll, free agent pool) over 15-season runs.

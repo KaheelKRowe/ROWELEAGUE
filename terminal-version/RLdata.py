@@ -58,31 +58,25 @@ player_last = ['Wayne', 'White', 'Jordan', 'James', 'Irving', 'Bryant', 'Curry',
 position = ['PG', 'SG', 'SF', 'PF', 'C']
 
 ROSTER_BLUEPRINTS = {
-    "Champion Favorite": [
-        ("elite", 92, 99), ("elite", 88, 94),
-        ("starter", 82, 88), ("starter", 80, 86), ("starter", 78, 84), ("starter", 76, 82), ("starter", 75, 80),
-        ("role", 72, 78), ("role", 70, 76), ("role", 68, 74), ("role", 65, 71), ("role", 62, 68)
-    ],
     "Contender": [
-        ("elite", 88, 93),
-        ("starter", 82, 87), ("starter", 80, 85), ("starter", 78, 83), ("starter", 76, 81), ("starter", 74, 79), ("starter", 72, 77),
-        ("role", 70, 75), ("role", 68, 73), ("role", 65, 71), ("role", 62, 68), ("role", 60, 66)
+        ("elite", 89, 94),
+        ("starter", 83, 88), ("starter", 81, 86), ("starter", 79, 84), ("starter", 77, 82), ("starter", 75, 80), ("starter", 73, 78),
+        ("role", 71, 76), ("role", 69, 74), ("role", 66, 72), ("role", 63, 69), ("role", 61, 67)
     ],
     "Playoff Team": [
-        ("starter", 80, 85), ("starter", 78, 83), ("starter", 76, 81), ("starter", 74, 79), ("starter", 72, 77),
-        ("role", 70, 75), ("role", 68, 73), ("role", 66, 71), ("role", 64, 69), ("role", 62, 67), ("role", 60, 65), ("role", 58, 63)
+        ("starter", 83, 88), ("starter", 81, 86), ("starter", 79, 84), ("starter", 77, 82), ("starter", 75, 80),
+        ("role", 73, 78), ("role", 71, 76), ("role", 69, 74), ("role", 67, 72), ("role", 65, 70), ("role", 63, 68), ("role", 61, 66)
     ],
     "Retooling": [
-        ("starter", 76, 81), ("starter", 74, 79), ("starter", 72, 77),
-        ("role", 68, 74), ("role", 66, 72), ("role", 64, 70), ("role", 62, 68), ("role", 60, 66),
-        ("role", 58, 64), ("role", 56, 62), ("role", 54, 60), ("role", 52, 58)
+        ("starter", 79, 84), ("starter", 77, 82), ("starter", 75, 80),
+        ("role", 71, 77), ("role", 69, 75), ("role", 67, 73), ("role", 65, 71), ("role", 63, 69),
+        ("role", 61, 67), ("role", 59, 65), ("role", 57, 63), ("role", 55, 61)
     ],
     "Rebuilding": [
-        ("starter", 70, 75), ("starter", 68, 73),
-        ("role", 66, 72), ("role", 64, 70), ("role", 62, 68), ("role", 60, 66), ("role", 58, 64),
-        ("role", 55, 62), ("role", 53, 60), ("role", 50, 58), ("role", 48, 55), ("role", 45, 52)
+        ("starter", 73, 78), ("starter", 71, 76),
+        ("role", 69, 75), ("role", 67, 73), ("role", 65, 71), ("role", 63, 69), ("role", 61, 67),
+        ("role", 58, 65), ("role", 56, 63), ("role", 53, 61), ("role", 51, 58), ("role", 48, 55)
     ],
 }
-
 ELITE_THRESHOLD = 88
 STARTER_THRESHOLD = 75

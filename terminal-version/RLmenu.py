@@ -1,10 +1,7 @@
 from RLleague import League
-from RLui import display_teams, main_menu
+from RLui import main_menu, start_screen
 
-league = League()
+league = start_screen(League)
 
-display_teams(league)
-
-main_menu(league)
-
-print(f"\nFree Agents: {len(league.free_agents)}")
+if league is not None:
+    main_menu(league)

@@ -1,4 +1,6 @@
 __pycache__/
 *.pyc
-.vscode/
-*.log
+saves/
+*.rlsave
+Thumbs.db
+.DS_Store
